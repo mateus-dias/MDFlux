@@ -101,8 +101,43 @@ function Logo({ image, name = "MD Flux" }: { image?: string; name?: string } = {
     </a>
   );
 }
-const showSinglePlan = (import.meta as ImportMeta & { env?: { VITE_MDFLUX_SINGLE_PLAN?: string } })
-  .env?.VITE_MDFLUX_SINGLE_PLAN === "true";
+type SupplierDetails = { name: string; document: string; address: string; email: string };
+const publicEnv = (import.meta as ImportMeta & {
+  env?: { VITE_MDFLUX_SINGLE_PLAN?: string; VITE_MDFLUX_SUPPLIER_DETAILS?: string };
+}).env;
+const showSinglePlan = publicEnv?.VITE_MDFLUX_SINGLE_PLAN === "true";
+
+function readSupplierDetails(value?: string): SupplierDetails | null {
+  if (!value) return null;
+  try {
+    const details = JSON.parse(value) as Partial<SupplierDetails> | null;
+    if (!details) return null;
+    const { name, document, address, email } = details;
+    if (typeof name !== "string" || !name.trim() ||
+        typeof document !== "string" || !document.trim() ||
+        typeof address !== "string" || !address.trim() ||
+        typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+    return { name, document, address, email };
+  } catch {
+    return null;
+  }
+}
+
+const supplier = readSupplierDetails(publicEnv?.VITE_MDFLUX_SUPPLIER_DETAILS);
+
+function SupplierIdentity() {
+  if (!supplier) return null;
+  return (
+    <section className="notice" aria-label="Dados do fornecedor">
+      <p>
+        <strong>Dados do fornecedor</strong><br />
+        {supplier.name} · {supplier.document}<br />
+        {supplier.address}<br />
+        <a href={`mailto:${supplier.email}`}>{supplier.email}</a>
+      </p>
+    </section>
+  );
+}
 
 const offers = showSinglePlan ? [[singlePlan.key, singlePlan] as const] : Object.entries(plans);
 
@@ -320,6 +355,7 @@ function Landing() {
             <h2>{showSinglePlan ? "Assinatura mensal" : "Escolha seu próximo passo."}</h2>
             <p>{showSinglePlan ? "Cancele a renovação pela sua conta." : "Teste por 72 horas. Cancele a renovação pela sua conta."}</p>
           </div>
+          <SupplierIdentity />
           <Plans choose={(p) => go("/auth?signup=1&plan=" + p)} />
           {!showSinglePlan && <PlanComparison choose={(p) => go("/auth?signup=1&plan=" + p)} />}
         </section>
@@ -2751,11 +2787,13 @@ function Legal({ terms }: { terms: boolean }) {
     <main className="legal">
       <Logo />
       <h1>{terms ? "Termos de uso" : "Política de privacidade e retenção"}</h1>
-      <p className="notice">
-        Documento operacional inicial. Antes da comercialização, o responsável
-        pelo MD Flux deve revisar, identificar o controlador e preencher os
-        canais e prazos legais aplicáveis.
-      </p>
+      {terms && supplier ? <SupplierIdentity /> : (
+        <p className="notice">
+          Documento operacional inicial. Antes da comercialização, o responsável
+          pelo MD Flux deve revisar, identificar o controlador e preencher os
+          canais e prazos legais aplicáveis.
+        </p>
+      )}
       {terms ? (
         <>
           <h2>Uso e contratação</h2>
