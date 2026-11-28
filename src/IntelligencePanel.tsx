@@ -390,14 +390,14 @@ export function Intelligence({
               const description = /(?:^|\s)(?:entrada|sa[ií]da|receita|despesa|boleto|conta a (?:pagar|receber))\s+(?:de\s+)?(.+?)\s+(?:de|no valor de|por)\s+R\$/i.exec(message);
               fill("name", description?.[1]);
             }
-            const dates = [...message.matchAll(/\b(?:venc[ií]vel|vence|vencimento|vencendo)(?:\s+(?:em|no dia|dia))?\s+(\d{1,2}\/\d{1,2}\/\d{4}|hoje|amanh[aã])\b/gi)];
+            const dates = [...message.matchAll(/\b(?:venc[ií]vel|vence|vencimento|vencendo)(?:\s+(?:em|no dia|dia))?\s+(\d{1,2}\/\d{1,2}\/\d{4}|hoje|amanh[aã])(?=\s|[,.!?;]|$)/gi)];
             if (dates.length === 1) fill("due", dates[0][1]);
             const installments = /\b(?:em\s+)?(\d{1,3})\s*(?:parcelas(?: mensais)?|x)\b/.exec(words);
             if (installments && Number(installments[1]) >= 2 && Number(installments[1]) <= 300 && !/\b(por parcela|cada parcela|semanais|quinzenais)\b/.test(words)) {
               fill("mode", "installments");
               next.values.count = installments[1];
             } else if (/\b(a vista|sem parcelas|parcela unica)\b/.test(words)) fill("mode", "single");
-            const reminder = /\b(?:lembrete|lembre|avise)(?:\s+(?:em|no dia|dia))?\s+(\d{1,2}\/\d{1,2}\/\d{4}|hoje|amanh[aã])\b/i.exec(message);
+            const reminder = /\b(?:lembrete|lembre|avise)(?:\s+(?:em|no dia|dia))?\s+(\d{1,2}\/\d{1,2}\/\d{4}|hoje|amanh[aã])(?=\s|[,.!?;]|$)/i.exec(message);
             if (next.values.due) fill("reminder", reminder?.[1]);
           }
           openDraft(next);
