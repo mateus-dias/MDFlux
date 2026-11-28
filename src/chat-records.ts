@@ -3,7 +3,7 @@ import { money, total } from "./domain.mjs";
 import { documentKinds, labels, modules, type Kind, type Org, type Row } from "./model";
 
 type Choice = { value: string; label: string };
-type Field = { key: string; label: string; hint?: string; optional?: boolean; choices?: Choice[]; type?: "date" | "datetime" | "money" | "number" | "integer" | "email" | "document"; max?: number };
+type Field = { key: string; label: string; hint?: string; optional?: boolean; choices?: Choice[]; type?: "date" | "datetime" | "money" | "number" | "integer" | "signed" | "email" | "document"; max?: number };
 export type ChatDraft = { kind: Kind; row?: Row; values: Record<string, string>; operation: string; editing?: string; pickingField?: boolean; committing?: boolean };
 export type ChatSelection = { kind: Kind; candidates?: Row[] };
 
@@ -63,14 +63,15 @@ export function chatFields(draft: ChatDraft, rows: Row[], org: Org): Field[] {
   if (contact(kind)) return [name, status, optional("document", "CPF ou CNPJ", "document"), optional("phone", "WhatsApp ou telefone"), optional("email", "E-mail", "email"), optional("address", "Endereço"), optional("notes", "Observações")];
   if (finance(kind)) return [name, kind === "income" ? link("client", "client_id", "Cliente vinculado") : link("supplier", "supplier_id", "Fornecedor vinculado"),
     { key: "amount", label: "Valor total", type: "money", hint: "Exemplo: 1.250,50." },
-    ...(!row ? [{ key: "count", label: "À vista ou parcelado?", type: "integer", max: 300, hint: "Responda à vista ou informe quantas parcelas mensais." } as Field] : []),
-    { key: "due", label: !row && Number(values.count) > 1 ? "Primeiro vencimento" : "Vencimento", type: "date", hint: "Use DD/MM/AAAA. Você também pode responder hoje ou amanhã." },
-    optional("reminder", "Data do lembrete no MD Flux. Nas parcelas seguintes será usada a mesma antecedência", "date"),
+    ...(!row ? [{ key: "mode", label: "À vista ou parcelado?", choices: [{ value: "single", label: "À vista" }, { value: "installments", label: "Parcelado" }] }] : []),
+    ...(!row && values.mode === "installments" ? [{ key: "count", label: "Quantas parcelas mensais?", type: "integer", max: 300 } as Field] : []),
+    { key: "due", label: !row && values.mode === "installments" && Number(values.count) > 1 ? "Primeiro vencimento" : "Vencimento", type: "date", hint: "Use DD/MM/AAAA. Você também pode responder hoje ou amanhã." },
+    { ...optional("reminder", "Data do lembrete no MD Flux", "date"), hint: "Use DD/MM/AAAA ou digite pular. As próximas parcelas usam a mesma antecedência." },
     optional("paid", kind === "income" ? "Valor já recebido" : "Valor já pago", "money"),
     optional("settlement_date", kind === "income" ? "Data do recebimento" : "Data do pagamento", "date"),
-    optional("category", "Categoria"), link("order", "order_id", "Ordem de serviço vinculada"), optional("notes", "Observações")
+    optional("category", "Categoria"), ...(kind === "expense" ? [link("client", "client_id", "Cliente vinculado")] : []), link("order", "order_id", "Ordem de serviço vinculada"), optional("notes", "Observações")
   ].filter((field) => (field.key !== "settlement_date" || Number((values.paid || "0").replace(",", ".")) > 0) && (field.key !== "reminder" || org.subscription.plan !== "essencial")) as Field[];
-  if (kind === "product") return [name, status, { key: "type", label: "Tipo", choices: [{ value: "service", label: "Serviço" }, { value: "product", label: "Produto" }, { value: "material", label: "Material" }] }, optional("unit", "Unidade"), optional("cost", "Custo unitário", "money"), optional("amount", "Preço de venda", "money"), optional("category", "Categoria"), optional("notes", "Observações")];
+  if (kind === "product") return [name, status, { key: "type", label: "Tipo", choices: [{ value: "service", label: "Serviço" }, { value: "product", label: "Produto" }, { value: "material", label: "Material" }] }, optional("unit", "Unidade"), optional("cost", "Custo unitário", "money"), optional("amount", "Preço de venda", "money"), optional("category", "Categoria"), ...(org.subscription.plan !== "essencial" ? [{ ...optional("stock_delta", "Movimentação de estoque", "signed"), hint: "Quantidade positiva para entrada ou negativa para saída." }] : []), optional("notes", "Observações")];
   if (kind === "ticket") return [name, status, optional("category", "Categoria"), { key: "priority", label: "Prioridade", choices: selections(["Baixa", "Normal", "Alta", "Crítica"]) }, { key: "description", label: "Descrição do problema" }, optional("notes", "Observações")];
   const fields: Field[] = [name, status, link("client", "client_id", "Cliente vinculado"), optional("due", kind === "order" ? "Previsão de conclusão" : "Validade", "date"), optional("scope", "Escopo ou descrição do serviço"),
     { ...optional("items", "Quantos itens deseja lançar?", "integer"), max: 100, hint: "Informe um número ou digite pular para indicar somente o valor total." },
@@ -96,6 +97,7 @@ export function answer(field: Field, raw: string, draft: ChatDraft) {
     if (field.optional) return "";
     throw new Error("Essa informação é obrigatória.");
   }
+  if (field.key === "mode" && ["sim", "nao"].includes(key)) return key === "sim" ? "installments" : "single";
   if (field.choices) return pickChoice(text, field.choices, ["client_id", "supplier_id", "order_id"].includes(field.key));
   if (field.type === "date") {
     const date = parseDue(text);
@@ -116,6 +118,10 @@ export function answer(field: Field, raw: string, draft: ChatDraft) {
     const num = field.key === "count" && ["a vista", "nao"].includes(key) ? "1" : key.replace(/^(?:em\s+)?(\d+)(?:\s*(?:x|parcelas?)(?:\s+mensais)?)?$/, "$1");
     if (!/^\d+$/.test(num) || Number(num) < (field.optional ? 0 : 1) || Number(num) > (field.max || 300)) throw new Error("Informe um número válido até " + (field.max || 300) + ".");
     return String(Number(num));
+  }
+  if (field.type === "signed") {
+    if (!/^[+-]?\d+(?:[.,]\d{1,3})?$/.test(text)) throw new Error("Informe uma quantidade positiva ou negativa.");
+    return numberLabel(text);
   }
   if (field.type === "number") {
     if (!/^\d+(?:[.,]\d{1,3})?$/.test(text) || Number(text.replace(",", ".")) <= 0) throw new Error("Informe uma quantidade maior que zero.");
@@ -142,8 +148,8 @@ export function buildRows(draft: ChatDraft, org: Org, actorOptions: boolean): Pa
   const fields = chatFields(draft, [], org);
   for (const field of fields) {
     const key = field.key;
-    if (["name", "status", "due", "amount", "count", "paid", "reminder", "settlement_date", "items"].includes(key) || key.startsWith("item_") || v[key] === undefined) continue;
-    data[key] = field.type === "money" ? cents(v[key]) / 100 : v[key];
+    if (["name", "status", "due", "amount", "mode", "count", "paid", "reminder", "settlement_date", "items"].includes(key) || key.startsWith("item_") || v[key] === undefined) continue;
+    data[key] = field.type === "money" ? cents(v[key]) / 100 : field.type === "signed" ? Number(v[key].replace(",", ".")) : v[key];
   }
   let amount = cents(v.amount) / 100;
   if (documentKinds.includes(kind)) {
@@ -162,7 +168,7 @@ export function buildRows(draft: ChatDraft, org: Org, actorOptions: boolean): Pa
   if (paymentCents > cents(v.amount)) throw new Error("O valor já pago ou recebido não pode superar o total.");
   const reminder = actorOptions ? v.reminder : undefined;
   if (reminder && reminder > due) throw new Error("Corrija a data do lembrete ou o vencimento antes de salvar.");
-  const count = row ? 1 : Number(v.count || 1);
+  const count = row || v.mode !== "installments" ? 1 : Number(v.count || 1);
   const payments = count > 1 ? installments(v.name, cents(v.amount), count, due) : [{ name: v.name, amount, due_date: due }];
   let unpaidRemainder = paymentCents;
   return payments.map((item, index) => {
