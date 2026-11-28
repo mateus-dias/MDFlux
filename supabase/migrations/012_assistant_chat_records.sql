@@ -1,4 +1,14 @@
 begin;
+create table public.assistant_record_reminders (
+  record_id uuid primary key references public.records(id) on delete cascade,
+  org_id uuid not null,
+  actor uuid not null,
+  notify_on date not null,
+  foreign key (org_id, actor) references public.intelligence_reminders(org_id,actor) on delete cascade
+);
+alter table public.assistant_record_reminders enable row level security;
+revoke all on public.assistant_record_reminders from public,anon,authenticated;
+
 create function public.assistant_save_records(p_org uuid, p_operation uuid, p_rows jsonb)
 returns uuid[] language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -8,7 +18,8 @@ declare
   metadata jsonb;
   ids uuid[] := '{}';
   saved public.records;
-  existing public.records;
+  previous_actor uuid;
+  previous_date date;
   kind text;
   entry_id uuid;
   reminder date;
@@ -45,19 +56,23 @@ begin
         or not exists(select 1 from public.subscriptions where org_id=p_org and plan in ('profissional','empresarial')) then
         raise exception 'Data de lembrete ou plano inválido';
       end if;
-      select * into existing from public.records r where r.org_id=p_org and r.id=entry_id and r.kind=kind;
-      reminder_actor := actor_id;
-      if existing.data->>'assistant_reminder_date'=reminder::text
-        and (existing.data->>'assistant_reminder_actor') ~ '^[a-f0-9-]{36}$' then
-        reminder_actor := (existing.data->>'assistant_reminder_actor')::uuid;
-      end if;
-      metadata := metadata || jsonb_build_object('assistant_reminder_date',reminder,'assistant_reminder_actor',reminder_actor);
+      select r.actor,r.notify_on into previous_actor,previous_date from public.assistant_record_reminders r
+        where r.org_id=p_org and r.record_id=entry_id;
+      reminder_actor := case when previous_date=reminder then previous_actor else actor_id end;
+      metadata := metadata || jsonb_build_object('assistant_reminder_date',reminder);
       insert into public.intelligence_reminders(org_id,actor,days_before,enabled)
         values(p_org,reminder_actor,2,false) on conflict(org_id,actor) do nothing;
     end if;
     saved := public.save_record(p_org,kind,entry->>'name',entry->>'status',
       coalesce((entry->>'amount')::numeric,0),coalesce((entry->>'paid')::numeric,0),due,
       metadata,entry_id,(entry->>'version')::integer);
+    if reminder is not null then
+      insert into public.assistant_record_reminders(record_id,org_id,actor,notify_on)
+        values(saved.id,p_org,reminder_actor,reminder) on conflict(record_id)
+        do update set actor=excluded.actor,notify_on=excluded.notify_on;
+    else
+      delete from public.assistant_record_reminders where org_id=p_org and record_id=saved.id;
+    end if;
     ids := array_append(ids,saved.id);
   end loop;
   update public.intelligence_operations set record_ids=ids where org_id=p_org and actor=actor_id and id=p_operation;
@@ -76,14 +91,13 @@ returns void language sql security definer set search_path = public, pg_temp as 
   join public.memberships m on m.org_id=p.org_id and m.user_id=p.actor and m.active
   join public.subscriptions s on s.org_id=p.org_id and s.plan in ('profissional','empresarial')
   join public.records r on r.org_id=p.org_id
+  left join public.assistant_record_reminders rr on rr.org_id=p.org_id and rr.actor=p.actor and rr.record_id=r.id
   cross join current_day d
   where public.entitled(p.org_id)
     and m.role in ('owner','manager','finance','viewer')
     and r.kind in ('income','expense') and not r.archived and r.amount>r.paid
     and r.due_date>=d.today
-    and case when r.data->>'assistant_reminder_actor'=p.actor::text
-         and (r.data->>'assistant_reminder_date') ~ '^\d{4}-\d{2}-\d{2}$'
-      then (r.data->>'assistant_reminder_date')<=d.today::text
+    and case when rr.record_id is not null then rr.notify_on<=d.today
       else p.enabled and r.due_date<=d.today+p.days_before
     end
   on conflict do nothing
