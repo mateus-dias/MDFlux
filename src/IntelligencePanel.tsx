@@ -234,17 +234,23 @@ export function Intelligence({
     }
     if (!draft) return;
     const fields = chatFields(draft, records, org);
-    const correction = /^(?:corrigir|corrija|mudar|alterar|editar)(?:\s+(.+))?$/.exec(command);
+    const correction = /^(?:corrigir|corrija|mudar|alterar|editar|errei)(?:\s+(.+))?$/.exec(command);
+    const inlineCorrection = /^(?:corrigir|corrija|alterar|editar)\s+(.+?)(?:\s*:\s*|\s+para\s+)(.+)$/i.exec(value);
     if (draft.pickingField || correction || /^(errei|corrigir|quero corrigir|editar)$/.test(command)) {
-      const fieldName = correction?.[1] || (draft.pickingField ? value : "");
+      const fieldName = inlineCorrection?.[1] || correction?.[1] || (draft.pickingField ? value : "");
       if (!fieldName) {
         presentDraft({ ...draft, editing: undefined, pickingField: true });
         return;
       }
-      const requested = fieldName.replace(/^o\s+|^a\s+/, "");
+      const requested = normalize(fieldName).replace(/^o\s+|^a\s+/, "").replace(/cpf\s*\/\s*cnpj/, "cpf ou cnpj");
       const choices = fields.map((field) => ({ value: field.key, label: field.label }));
       const key = pickChoice(requested, choices, true);
-      presentDraft({ ...draft, editing: key, pickingField: false });
+      if (inlineCorrection) {
+        const corrected = fields.find((field) => field.key === key)!;
+        const values = { ...draft.values, [key]: answer(corrected, inlineCorrection[2], draft) };
+        if (key === "mode" && values.mode !== draft.values.mode) delete values.count;
+        presentDraft({ ...draft, values, editing: undefined, pickingField: false });
+      } else presentDraft({ ...draft, editing: key, pickingField: false });
       return;
     }
     const field = draft.editing ? fields.find((item) => item.key === draft.editing) : fields.find((item) => draft.values[item.key] === undefined && (!draft.row || item.key.startsWith("item_")));
@@ -269,7 +275,9 @@ export function Intelligence({
       return;
     }
     const response = answer(field, value, draft);
-    presentDraft({ ...draft, values: { ...draft.values, [field.key]: response }, editing: undefined, pickingField: false });
+    const values = { ...draft.values, [field.key]: response };
+    if (field.key === "mode" && values.mode !== draft.values.mode) delete values.count;
+    presentDraft({ ...draft, values, editing: undefined, pickingField: false });
   }
 
   function startRecord(value: string, phrase: string) {
