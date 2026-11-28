@@ -1,24 +1,11 @@
-import {
-  classifyLocally,
-  converseLocally,
-  enableLocalModel,
-} from "./intelligence-local";
 import { useEffect, useRef, useState } from "react";
-import { Mic, MicOff, Sparkles, X } from "lucide-react";
+import { Sparkles, X } from "lucide-react";
 import { contactNumber } from "./commercial.mjs";
-import { endpoint, rpc } from "./api";
+import { rpc } from "./api";
 import { money, summarize } from "./domain.mjs";
-import {
-  installments,
-  interpretFinance,
-  localDate,
-  normalize,
-  parseAmount,
-  parseDue,
-  smallTalk,
-} from "./intelligence.mjs";
-import type { Kind, Org, Row } from "./model";
-import { aliases, answer, buildRows, chatFields, chatKinds, newDraft, pickChoice, showValue, type ChatDraft, type ChatSelection } from "./chat-records";
+import { interpretFinance, normalize } from "./intelligence.mjs";
+import { labels, modules, type Kind, type Org, type Row } from "./model";
+import { answer, buildRows, chatFields, newDraft, showValue, type ChatDraft } from "./chat-records";
 
 type Entry = {
   kind: string;
@@ -30,29 +17,10 @@ type Entry = {
 };
 type Message = { role: "Você" | "Assistente"; text: string };
 
-const creationCommands: { kind: Kind; label: string; phrase: RegExp }[] = [
-  { kind: "client", label: "Cadastrar cliente", phrase: /^(?:cadastrar|cadastre|criar|crie) (?:um |novo )?cliente$/ },
-  { kind: "quote", label: "Criar orçamento", phrase: /^(?:criar|crie|gerar|gere|fazer|faca) (?:um |novo )?orcamento$/ },
-  { kind: "proposal", label: "Gerar proposta", phrase: /^(?:criar|crie|gerar|gere) (?:uma |nova )?proposta(?: comercial)?$/ },
-  { kind: "contract", label: "Gerar contrato", phrase: /^(?:criar|crie|gerar|gere) (?:um |novo )?contrato$/ },
-  { kind: "order", label: "Criar OS", phrase: /^(?:criar|crie|abrir|abra|gerar|gere) (?:uma |nova )?(?:os|o\.s\.|ordem de servico)$/ },
-  { kind: "income", label: "Registrar entrada", phrase: /^(?:registrar|registre|cadastrar|cadastre) (?:uma )?(?:entrada|receita|conta a receber)$/ },
-  { kind: "expense", label: "Registrar saída", phrase: /^(?:registrar|registre|cadastrar|cadastre) (?:uma )?(?:saida|despesa|conta a pagar)$/ },
-];
-
-type BrowserSpeech = {
-  lang: string;
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  abort: () => void;
-};
-
-type SpeechWindow = Window & {
-  SpeechRecognition?: new () => BrowserSpeech;
-  webkitSpeechRecognition?: new () => BrowserSpeech;
-};
+type Action = "create" | "view" | "edit" | "archive";
+const actionLabels: Record<Action, string> = { create: "Cadastrar", view: "Consultar", edit: "Editar", archive: "Arquivar" };
+const kinds = Object.keys(modules) as Kind[];
+const RECORDS_PER_PAGE = 10;
 
 export function Intelligence({
   org,
@@ -62,6 +30,7 @@ export function Intelligence({
   demo = false,
   embedded = false,
   saveRecords,
+  archiveRecord,
   firstName,
   canOpenRecordForm,
 }: {
@@ -72,88 +41,25 @@ export function Intelligence({
   demo?: boolean;
   embedded?: boolean;
   saveRecords: (operation: string, records: Partial<Row>[]) => Promise<void>;
+  archiveRecord: (record: Row) => Promise<void>;
   firstName: string;
   canOpenRecordForm: (kind: Kind) => boolean;
 }) {
-  const cloudAvailable = !demo &&
-    (import.meta as ImportMeta & { env?: { VITE_MDFLUX_CLOUD_AI?: string } })
-      .env?.VITE_MDFLUX_CLOUD_AI === "true";
-
-  const [local, setLocal] = useState(false);
   const lastQuery = useRef<{ intent: string; period: string } | undefined>(
     undefined,
   );
   const historyRef = useRef<HTMLDivElement>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const open = embedded || drawerOpen;
-  const [text, setText] = useState("");
-  const [listening, setListening] = useState(false);
-  const [voiceNotice, setVoiceNotice] = useState("");
-  const speech = useRef<BrowserSpeech | null>(null);
-  const speechWindow = window as SpeechWindow;
-  const SpeechRecognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
-
-  useEffect(() => {
-    return () => {
-      const capture = speech.current;
-      speech.current = null;
-      capture?.abort();
-    };
-  }, []);
-
-  function stopVoice() {
-    const capture = speech.current;
-    speech.current = null;
-    setListening(false);
-    capture?.abort();
-  }
-
-  useEffect(() => {
-    if (!open && speech.current) stopVoice();
-  }, [open]);
-
-  function startVoice() {
-    if (speech.current) {
-      stopVoice();
-      setVoiceNotice("Captação cancelada.");
-      return;
-    }
-    if (!SpeechRecognition) return;
-    const capture = new SpeechRecognition();
-    capture.lang = "pt-BR";
-    capture.onresult = (event) => {
-      if (speech.current !== capture) return;
-      const transcript = event.results[0]?.[0]?.transcript.trim();
-      if (!transcript) return;
-      setText((current) => [current.trim(), transcript].filter(Boolean).join(" ").slice(0, 500));
-      setVoiceNotice("Revise a transcrição antes de enviar.");
-    };
-    capture.onerror = ({ error }) => {
-      if (speech.current !== capture) return;
-      setVoiceNotice(error === "not-allowed" || error === "service-not-allowed"
-        ? "Acesso ao microfone bloqueado. Revise a permissão do navegador ou digite sua mensagem."
-        : "Não foi possível transcrever. Tente novamente ou digite sua mensagem.");
-    };
-    capture.onend = () => {
-      if (speech.current !== capture) return;
-      speech.current = null;
-      setListening(false);
-      setVoiceNotice((notice) => notice || "Nenhuma fala foi reconhecida. Tente novamente ou digite.");
-    };
-    speech.current = capture;
-    setVoiceNotice("");
-    setListening(true);
-    try {
-      capture.start();
-    } catch {
-      speech.current = null;
-      setListening(false);
-      setVoiceNotice("Não foi possível abrir o microfone. Digite sua mensagem.");
-    }
-  }
+  const [action, setAction] = useState<Action>();
+  const [kind, setKind] = useState<Kind>();
+  const [activeRecord, setActiveRecord] = useState<Row>();
+  const [search, setSearch] = useState("");
+  const [resultPage, setResultPage] = useState(0);
+  const [fieldValue, setFieldValue] = useState("");
+  const [fieldError, setFieldError] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState<ChatDraft>();
-  const [selection, setSelection] = useState<ChatSelection>();
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<{ id: string; rows: Entry[] }>();
   const [report, setReport] = useState<any>();
@@ -196,136 +102,91 @@ export function Intelligence({
   useEffect(() => {
     const history = historyRef.current;
     if (open && history) history.scrollTop = history.scrollHeight;
-  }, [open, messages, busy, preview, rule, draft, selection]);
+  }, [open, messages, busy, preview, rule, draft, action, kind, activeRecord]);
 
-  function presentDraft(next: ChatDraft) {
+  const canArchive = ["owner", "manager"].includes(org.role);
+  const writable = kinds.filter(canOpenRecordForm);
+  const actionKinds = action === "view" ? kinds : writable;
+  const active = activeRecord && records.find((record) => record.id === activeRecord.id && !record.archived);
+  const viewed = active && action === "view" ? newDraft(active.kind, active) : undefined;
+  const results = kind ? records.filter((record) =>
+    !record.archived && record.kind === kind && normalize(record.name).includes(normalize(search.trim())),
+  ).sort((left, right) => left.name.localeCompare(right.name, "pt-BR")) : [];
+  const fields = draft ? chatFields(draft, records, org) : [];
+  const fieldIndex = !draft || draft.pickingField ? -1 : draft.editing
+    ? fields.findIndex((field) => field.key === draft.editing)
+    : fields.findIndex((field) => draft.values[field.key] === undefined && (!draft.row || field.key.startsWith("item_")));
+  const field = fields[fieldIndex];
+
+  function openDraft(next: ChatDraft) {
     setDraft(next);
-    const fields = chatFields(next, records, org);
-    if (next.pickingField) {
-      add("Assistente", "Qual informação deseja corrigir? Responda com o nome ou número do campo.\n" + fields.map((field, i) => (i + 1) + ". " + field.label).join("\n"));
-      return;
-    }
-    const index = next.editing ? fields.findIndex((field) => field.key === next.editing) : fields.findIndex((field) => next.values[field.key] === undefined && (!next.row || field.key.startsWith("item_")));
-    if (index < 0) {
-      add("Assistente", "Confira " + chatKinds[next.kind] + ":\n" + fields.map((field) => field.label + ": " + showValue(field, next.values[field.key])).join("\n") + "\nDigite confirmar para salvar, corrigir seguido do campo, ou cancelar.");
-      return;
-    }
-    const field = fields[index];
-    const options = field.choices?.slice(0, 8).map((choice, i) => (i + 1) + ". " + choice.label).join("\n");
-    add("Assistente", (index + 1) + " de " + fields.length + " · " + field.label +
-      (field.hint ? "\n" + field.hint : "") + (options ? "\n" + options : "") +
-      (field.optional && !field.hint?.includes("pular") ? "\nSe preferir, digite pular." : ""));
+    setFieldError("");
+    setFieldValue(next.editing ? next.values[next.editing] || "" : "");
   }
 
-  async function continueDraft(value: string) {
-    const command = normalize(value);
-    if (/^(cancelar|cancela|desistir)$/.test(command)) {
-      setDraft(undefined);
-      setSelection(undefined);
-      add("Assistente", "Conversa cancelada. Nenhuma alteração foi gravada nesta etapa.");
-      return;
-    }
-    if (selection) {
-      const pool = selection.candidates ?? records.filter((record) => !record.archived && record.kind === selection.kind);
-      const chosen = pickChoice(value, pool.map((record) => ({ value: record.id, label: record.name })), true);
-      setSelection(undefined);
-      presentDraft(newDraft(selection.kind, pool.find((row) => row.id === chosen)));
-      return;
-    }
-    if (!draft) return;
-    const fields = chatFields(draft, records, org);
-    const correction = /^(?:corrigir|corrija|mudar|alterar|editar|errei)(?:\s+(.+))?$/.exec(command);
-    const inlineCorrection = /^(?:corrigir|corrija|alterar|editar)\s+(.+?)(?:\s*:\s*|\s+para\s+)(.+)$/i.exec(value);
-    if (draft.pickingField || correction || /^(errei|corrigir|quero corrigir|editar)$/.test(command)) {
-      const fieldName = inlineCorrection?.[1] || correction?.[1] || (draft.pickingField ? value : "");
-      if (!fieldName) {
-        presentDraft({ ...draft, editing: undefined, pickingField: true });
-        return;
-      }
-      const requested = normalize(fieldName).replace(/^o\s+|^a\s+/, "").replace(/cpf\s*\/\s*cnpj/, "cpf ou cnpj");
-      const choices = fields.map((field) => ({ value: field.key, label: field.label }));
-      const key = pickChoice(requested, choices, true);
-      if (inlineCorrection) {
-        const corrected = fields.find((field) => field.key === key)!;
-        const values = { ...draft.values, [key]: answer(corrected, inlineCorrection[2], draft) };
-        if (key === "mode" && values.mode !== draft.values.mode) delete values.count;
-        presentDraft({ ...draft, values, editing: undefined, pickingField: false });
-      } else presentDraft({ ...draft, editing: key, pickingField: false });
-      return;
-    }
-    const field = draft.editing ? fields.find((item) => item.key === draft.editing) : fields.find((item) => draft.values[item.key] === undefined && (!draft.row || item.key.startsWith("item_")));
-    if (/^(voltar|anterior)$/.test(command)) {
-      const prev = Math.max(0, (field ? fields.indexOf(field) : fields.length) - 1);
-      presentDraft({ ...draft, editing: fields[prev].key });
-      return;
-    }
-    if (!field) {
-      if (!/^(confirmar|confirmo|salvar|gravar)$/.test(command)) {
-        presentDraft(draft);
-        return;
-      }
-      const payload = buildRows(draft, org, true);
-      await saveRecords(draft.operation, payload);
-      setDraft(undefined);
-      add("Assistente", draft.row ? "Alteração salva." : payload.length === 1 ? "Registro salvo." : payload.length + " parcelas mensais salvas.");
-      return;
-    }
-    if (/^(confirmar|confirmo|salvar|gravar)$/.test(command)) {
-      add("Assistente", "Responda à pergunta atual antes de confirmar.");
-      return;
-    }
-    const response = answer(field, value, draft);
-    const values = { ...draft.values, [field.key]: response };
-    if (field.key === "mode" && values.mode !== draft.values.mode) delete values.count;
-    presentDraft({ ...draft, values, editing: undefined, pickingField: false });
+  function resetAction() {
+    setAction(undefined);
+    setKind(undefined);
+    setActiveRecord(undefined);
+    setDraft(undefined);
+    setSearch("");
+    setResultPage(0);
+    setFieldError("");
+    setFieldValue("");
   }
 
-  function startRecord(value: string, phrase: string) {
-    const shortcut = creationCommands.find(({ phrase: pattern }) => pattern.test(phrase));
-    const verb = /^(cadastrar|cadastre|criar|crie|registrar|registre|lancar|lance|abrir|abra|gerar|gere|editar|edite|alterar|altere|atualizar|atualize)\s+(?:(?:um|uma|o|a|novo|nova)\s+)?/.exec(phrase);
-    const target = verb ? phrase.slice(verb[0].length) : "";
-    const key = Object.keys(aliases).sort((a, b) => b.length - a.length).find((alias) => target === alias || target.startsWith(alias + " "));
-    const kind = shortcut?.kind || (key ? aliases[key] : undefined);
-    if (!kind) return false;
-    if (!canOpenRecordForm(kind)) throw new Error("Seu perfil não permite salvar este tipo de registro.");
-    const rest = verb && key ? value.slice(value.length - phrase.length + verb[0].length + key.length).trim().replace(/^(?:chamad[oa]|de nome)\s+/i, "") : "";
-    if (verb && /^(editar|edite|alterar|altere|atualizar|atualize)$/.test(verb[1])) {
-      const pool = records.filter((record) => !record.archived && record.kind === kind);
-      if (!pool.length) throw new Error("Não há registros desse tipo para editar.");
-      const matches = rest ? pool.filter((record) => normalize(record.name).includes(normalize(rest))) : pool;
-      if (rest && !matches.length) throw new Error("Nenhum registro encontrado com esse nome.");
-      if (rest && matches.length === 1) presentDraft(newDraft(kind, matches[0]));
-      else {
-        setSelection({ kind, candidates: matches });
-        add("Assistente", "Qual " + chatKinds[kind] + " você quer editar? Digite o nome ou o número.\n" + matches.slice(0, 8).map((record, index) => (index + 1) + ". " + record.name).join("\n"));
-      }
-      return true;
-    }
-    const next = newDraft(kind);
-    if (rest && !shortcut && !/^(?:a pagar|a receber)$/i.test(rest)) next.values.name = rest;
-    presentDraft(next);
-    return true;
-  }
-
-  async function run(prompt: string) {
-    const value = prompt.trim();
-    if (!value || busy || listening || preview || rule) return;
-    add("Você", value);
-    setText("");
-    setBusy(true);
+  function applyAnswer(input: string, skip = false) {
+    if (!draft || !field || busy) return;
     try {
-      if (draft || selection) {
-        await continueDraft(value);
-        return;
-      }
-      const greeting = smallTalk(value);
-      if (greeting) {
-        add("Assistente", greeting);
-        return;
-      }
+      if (!skip && !input.trim()) throw new Error("Preencha este campo para continuar.");
+      const value = skip ? "" : field.choices
+        ? input
+        : answer(field, field.type === "datetime" ? input.replace("T", " ") : input, draft);
+      const values = { ...draft.values, [field.key]: value };
+      if (field.key === "mode" && values.mode !== draft.values.mode) delete values.count;
+      openDraft({ ...draft, values, editing: undefined, pickingField: false });
+    } catch (error) {
+      setFieldError(error instanceof Error ? error.message : "Confira o valor informado.");
+    }
+  }
+
+  async function confirmRecord() {
+    if (busy || !draft || field || draft.pickingField) return;
+    setBusy(true);
+    setFieldError("");
+    try {
+      const entries = buildRows(draft, org, true);
+      await saveRecords(draft.operation, entries);
+      resetAction();
+      add("Assistente", draft.row ? "Alteração salva." : entries.length > 1 ? entries.length + " parcelas mensais salvas." : "Registro salvo.");
+    } catch (error) {
+      setFieldError(error instanceof Error ? error.message : "Não foi possível salvar o registro.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmArchive() {
+    if (!canArchive || !activeRecord || !active || busy) return;
+    setBusy(true);
+    setFieldError("");
+    try {
+      await archiveRecord(activeRecord);
+      resetAction();
+      add("Assistente", "Registro arquivado. O histórico foi mantido.");
+    } catch (error) {
+      setFieldError(error instanceof Error ? error.message : "Não foi possível arquivar o registro.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function run(value: string) {
+    if (busy || preview || rule || action || !financeRole) return;
+    setBusy(true);
+    setCollections([]);
+    try {
       const command = normalize(value);
-      const creation = command.replace(/^(?:quero|preciso|gostaria de)\s+/, "").replace(/[.!?]+$/, "");
-      if (startRecord(value, creation)) return;
       if (demo) {
         const query = interpretFinance(value, lastQuery.current);
         const summary = summarize(records);
@@ -344,14 +205,6 @@ export function Intelligence({
         add("Assistente", "Na demonstração, pergunte quanto há para receber ou pagar. Use as ações da tela inicial para registrar uma movimentação fictícia.");
         return;
       }
-      const registration =
-        /^(?:cadastre|crie|registre)\s+(?:um[a]?\s+)?(cliente|fornecedor|servi[cç]o)\s+(?:chamad[oa]\s+)?(.+)$/i.exec(
-          value,
-        );
-      const finance =
-        /^(?:cadastre|crie|registre)\s+(?:um[a]?\s+)?(despesa|receita|compra)\s+de\s+(R\$\s*)?([\d.,]+)(?:\s+em\s+(\d+)\s+parcelas(?:\s+mensais)?)?(?:,?\s+(?:come[cç]ando\s+em|para|em)\s+(\S+))?\.?$/i.exec(
-          value,
-        );
       if (/prepar.*cobranca/.test(command)) {
         if (!advanced)
           throw new Error(
@@ -365,107 +218,9 @@ export function Intelligence({
             ? items.length + " cobrança(s) vencida(s) pronta(s) para revisar."
             : "Nenhum lançamento a receber vencido encontrado.",
         );
-      } else if (/lembre|lembrete/.test(command)) {
-        if (!advanced || !financeRole)
-          throw new Error("Lembretes exigem plano e perfil compatíveis.");
-        const days = /(?:^|\s)(\d{1,2})\s+dias?/.exec(command);
-        const disable = /desativ/.test(command);
-        if (!disable && (!days || Number(days[1]) > 30))
-          throw new Error(
-            "Informe de 0 a 30 dias. Exemplo: Me lembre das contas 2 dias antes de vencer.",
-          );
-        setRule({
-          days: disable ? (inbox?.days_before ?? 2) : Number(days![1]),
-          enabled: !disable,
-        });
-        add("Assistente", "Confirme a alteração do lembrete abaixo.");
-      } else if (registration || finance) {
-        if (!advanced)
-          throw new Error(
-            "Cadastros pelo chat estão disponíveis nos planos Profissional e Empresarial.",
-          );
-        let rows: Entry[];
-        if (registration) {
-          const kinds: Record<string, string> = {
-            cliente: "client",
-            fornecedor: "supplier",
-            servico: "product",
-          };
-          const kind = kinds[normalize(registration[1])];
-          rows = [{ kind, name: registration[2].trim() }];
-        } else {
-          const [, type, , amount, count, due] = finance!;
-          if (!due)
-            throw new Error(
-              "Inclua o primeiro vencimento. Exemplo: Cadastre uma compra de R$ 1.500 em 3 parcelas para 10/12/2026.",
-            );
-          const date = parseDue(due.replace(/\.$/, ""));
-          const cents = parseAmount(amount);
-          if (type.toLowerCase() === "receita" && count)
-            throw new Error(
-              "O parcelamento pelo chat está disponível para despesas.",
-            );
-          rows = count
-            ? installments("Compra", cents, Number(count), date)
-            : [
-                {
-                  kind: type.toLowerCase() === "receita" ? "income" : "expense",
-                  name: type[0].toUpperCase() + type.slice(1),
-                  amount: cents / 100,
-                  due_date: date,
-                },
-              ];
-        }
-        if (rows.some((row) => !row.name || row.name.length > 200))
-          throw new Error("Informe um nome de até 200 caracteres.");
-        setPreview({ id: crypto.randomUUID(), rows });
-        add("Assistente", "Confira a prévia e confirme para gravar.");
       } else {
-        let query = interpretFinance(value, lastQuery.current);
-        if (!query && local) {
-          const intent = await classifyLocally(value);
-          if (intent) query = { intent, period: "default" };
-        }
-        if (query?.unsupported) {
-          add(
-            "Assistente",
-            "Ainda não consigo consultar esse recorte. Posso mostrar as contas em aberto, os vencimentos dos próximos sete dias ou o caixa deste mês e do mês anterior.",
-          );
-          return;
-        }
-        if (!query?.intent) {
-          if (cloudAvailable) {
-            try {
-              const response = await endpoint("intelligence-cloud", {
-                org: org.id,
-                message: value,
-              });
-              if (typeof response.reply === "string" && response.reply.trim()) {
-                add("Assistente", response.reply);
-                return;
-              }
-            } catch (error) {
-              add(
-                "Assistente",
-                error instanceof Error
-                  ? error.message
-                  : "A IA em nuvem está indisponível neste momento.",
-              );
-            }
-          }
-          if (local) {
-            const reply = await converseLocally(value);
-            if (reply) {
-              add("Assistente", reply);
-              return;
-            }
-          }
-          add(
-            "Assistente",
-            "O que você quer consultar: valores a receber, a pagar, contas vencidas ou resultado de caixa?",
-          );
-          return;
-        }
+        const query = interpretFinance(value, lastQuery.current);
+        if (!query?.intent || query.unsupported) return;
         const { intent, period = "default" } = query;
         const detailed = ["cash", "received", "paid", "expenses"].includes(
           intent,
@@ -705,7 +460,6 @@ export function Intelligence({
         className="primary intelligence-launcher"
         aria-expanded={open}
         onClick={() => {
-          if (open) stopVoice();
           setDrawerOpen(!drawerOpen);
         }}
       >
@@ -722,105 +476,57 @@ export function Intelligence({
               type="button"
               aria-label="Fechar assistente"
               onClick={() => {
-                stopVoice();
                 setDrawerOpen(false);
               }}
             >
               <X size={20} />
             </button>}
           </header>
-          <details className="intelligence-tools">
-            <summary>Sugestões e ferramentas</summary>
-            <div className="intelligence-suggestions">
-              {!demo && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={async () => {
-                  if (local) {
-                    setLocal(false);
-                    return;
-                  }
-                  setBusy(true);
-                  try {
-                    const available = await enableLocalModel();
-                    setLocal(available);
-                    add(
-                      "Assistente",
-                      available
-                        ? "Interpretação local ativada para consultas."
-                        : "IA local indisponível neste navegador. Os comandos continuam disponíveis.",
-                    );
-                  } catch (error) {
-                    add(
-                      "Assistente",
-                      "Não foi possível carregar o modelo local. Use os comandos ou sugestões.",
-                    );
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                {local
-                  ? "Desativar IA local"
-                  : "Ativar IA local (download pelo navegador)"}
-              </button>
-              )}
+          {!action && (financeRole || advanced) && <details className="intelligence-tools">
+            <summary>Financeiro e ferramentas</summary>
+            {financeRole && <div className="intelligence-suggestions">
               {[
-                "Quanto tenho para receber?",
-                "Quanto tenho para pagar?",
+                "Quanto tenho para receber?", "Quanto tenho para pagar?",
                 ...(!demo ? ["Quais contas estão vencidas?"] : []),
-                ...(advanced
-                  ? ["Analise meu caixa", "Cadastre um cliente chamado "]
-                  : []),
+                ...(advanced ? ["Analise meu caixa", "Preparar cobranças"] : []),
               ].map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  disabled={busy || !!preview || !!rule}
-                  onClick={() =>
-                    item.endsWith(" ") ? setText(item) : void run(item)
-                  }
-                >
-                  {item.trim()}
-                </button>
+                <button key={item} type="button" disabled={busy || !!preview || !!rule} onClick={() => void run(item)}>{item}</button>
               ))}
-            </div>
+              {advanced && <button type="button" disabled={busy || !!preview || !!rule}
+                onClick={() => setRule({ days: inbox?.days_before ?? 2, enabled: inbox?.enabled ?? true })}>Lembretes gerais</button>}
+            </div>}
             {advanced && (
               <label className="intelligence-note">
                 Importar planilha (XLSX ou CSV)
-                <input
-                  type="file"
-                  accept=".xlsx,.csv"
-                  disabled={busy || !!preview || !!rule}
-                  onChange={(event) => {
-                    const file = event.currentTarget.files?.[0];
-                    event.currentTarget.value = "";
-                    if (file) void importFile(file);
-                  }}
-                />
+                <input type="file" accept=".xlsx,.csv" disabled={busy || !!preview || !!rule} onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = "";
+                  if (file) void importFile(file);
+                }} />
                 <small>Colunas: tipo, descrição, valor, vencimento.</small>
               </label>
             )}
-          </details>
+          </details>}
           <div
             className="intelligence-history"
             ref={historyRef}
             role="log"
             aria-live="polite"
           >
-            {embedded && (
+            {embedded && !action && (
               <section className="intelligence-opening" aria-label="Mensagem inicial do assistente">
-                <strong>Assistente</strong>
                 <OpeningSummary firstName={firstName} records={records} financeRole={financeRole} />
-                <h2>Como posso ajudar você agora?</h2>
-                <div className="intelligence-suggestions" aria-label="Ações do assistente">
-                  {[...creationCommands.filter(({ kind }) => canOpenRecordForm(kind)).map(({ label }) => label),
-                    ...(financeRole ? ["Quanto tenho para receber?", "Quanto tenho para pagar?"] : []),
-                  ].map((label) => (
-                    <button key={label} type="button" disabled={busy || listening || !!preview || !!rule || !!draft || !!selection} onClick={() => void run(label)}>
-                      {label}
-                    </button>
+              </section>
+            )}
+            {!action && (
+              <section className="intelligence-opening" aria-label="Ações do assistente">
+                <h2>O que você quer fazer?</h2>
+                <div className="intelligence-suggestions">
+                  {(Object.keys(actionLabels) as Action[]).filter((item) => item === "view" || (writable.length > 0 && (item !== "archive" || canArchive))).map((item) => (
+                    <button key={item} type="button" disabled={busy || !!preview || !!rule} onClick={() => {
+                      resetAction();
+                      setAction(item);
+                    }}>{actionLabels[item]}</button>
                   ))}
                 </div>
               </section>
@@ -841,6 +547,10 @@ export function Intelligence({
             {busy && <p>Processando…</p>}
             {rule && (
               <section aria-label="Prévia do lembrete">
+                <label>Antecedência em dias <select value={rule.days} onChange={(event) => setRule({ ...rule, days: Number(event.target.value) })}>
+                  {Array.from({ length: 31 }, (_, day) => <option key={day} value={day}>{day}</option>)}
+                </select></label>
+                <label><input type="checkbox" checked={rule.enabled} onChange={(event) => setRule({ ...rule, enabled: event.target.checked })} /> Ativar lembretes gerais</label>
                 <strong>
                   {rule.enabled
                     ? "Alertar até " + rule.days + " dia(s) antes do vencimento"
@@ -969,52 +679,113 @@ export function Intelligence({
                 </button>
               </section>
             )}
-          </div>
-          {cloudAvailable && (
-            <small className="intelligence-note">
-              Algumas mensagens são processadas pela Cloudflare. Evite incluir
-              dados pessoais ou confidenciais.
-            </small>
-          )}
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!listening) void run(text);
-            }}
-          >
-            <input
-              aria-label="Mensagem para o assistente"
-              placeholder="Digite o que você precisa"
-              value={text}
-              maxLength={500}
-              disabled={busy || !!preview || !!rule}
-              onChange={(event) => setText(event.target.value)}
-            />
-            {SpeechRecognition && (
-              <button
-                type="button"
-                aria-label={listening ? "Cancelar captação de voz" : "Ditado por voz"}
-                aria-pressed={listening}
-                disabled={!listening && (busy || !!preview || !!rule)}
-                onClick={startVoice}
-              >
-                {listening ? <MicOff size={18} aria-hidden="true" /> : <Mic size={18} aria-hidden="true" />}
-              </button>
+            {action && (
+              <section className="intelligence-opening intelligence-record-action" aria-label={actionLabels[action] + " registros"}>
+                <h2>{actionLabels[action]}{kind ? " · " + modules[kind].name : ""}</h2>
+                {!kind ? (
+                  <div className="intelligence-suggestions" aria-label="Tipos de registro">
+                    {actionKinds.map((key) => (
+                      <button key={key} type="button" onClick={() => {
+                        setKind(key);
+                        if (action === "create") openDraft(newDraft(key));
+                      }}>{modules[key].name}</button>
+                    ))}
+                  </div>
+                ) : draft ? (
+                  draft.pickingField ? (
+                    <>
+                      <h3>Qual campo deseja editar?</h3>
+                      <div className="intelligence-suggestions">
+                        {fields.map((item) => (
+                          <button key={item.key} type="button" onClick={() => openDraft({ ...draft, pickingField: false, editing: item.key })}>{item.label}</button>
+                        ))}
+                      </div>
+                    </>
+                  ) : field ? (
+                    <form key={field.key} onSubmit={(event) => { event.preventDefault(); applyAnswer(fieldValue); }}>
+                      <h3>{fieldIndex + 1} de {fields.length} · {field.label}</h3>
+                      {field.hint && !field.hint.includes("digite pular") && <p>{field.hint}</p>}
+                      {field.choices ? (
+                        <select aria-label={field.label} value={fieldValue} onChange={(event) => setFieldValue(event.target.value)}>
+                          <option value="" disabled>{field.choices.length ? "Selecione uma opção" : "Nenhum cadastro disponível"}</option>
+                          {field.choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+                        </select>
+                      ) : (
+                        <input aria-label={field.label} id="assistant-record-value"
+                          type={field.type === "date" || field.type === "email" ? field.type : field.type === "datetime" ? "datetime-local" : "text"}
+                          inputMode={field.type === "integer" ? "numeric" : ["money", "number", "signed"].includes(field.type || "") ? "decimal" : undefined}
+                          maxLength={field.key === "name" ? 200 : 2000} value={fieldValue}
+                          onChange={(event) => setFieldValue(event.target.value)} />
+                      )}
+                      <div className="intelligence-suggestions">
+                        <button type="submit" className="primary" disabled={busy || !fieldValue}>Continuar</button>
+                        {field.optional && <button type="button" onClick={() => applyAnswer("", true)} disabled={busy}>Pular</button>}
+                        {(draft.row || fieldIndex > 0) && <button type="button" disabled={busy} onClick={() => openDraft({
+                          ...draft,
+                          editing: draft.row ? undefined : fields[fieldIndex - 1].key,
+                          pickingField: !!draft.row,
+                        })}>Voltar</button>}
+                      </div>
+                    </form>
+                  ) : (
+                    <section aria-label="Revisão do registro">
+                      <h3>Confira antes de salvar</h3>
+                      <dl>{fields.map((item) => (
+                        <div key={item.key}><dt>{item.label}</dt><dd>{showValue(item, draft.values[item.key])}</dd></div>
+                      ))}</dl>
+                      <div className="intelligence-suggestions">
+                        <button type="button" className="primary" disabled={busy} onClick={() => void confirmRecord()}>{draft.row ? "Salvar alterações" : "Salvar registro"}</button>
+                        <button type="button" disabled={busy} onClick={() => openDraft({ ...draft, pickingField: true })}>Corrigir campo</button>
+                      </div>
+                    </section>
+                  )
+                ) : activeRecord ? (
+                  action === "archive" ? (
+                    <section aria-label="Confirmação de arquivamento">
+                      <h3>Arquivar {activeRecord.name}?</h3>
+                      <p>O registro sai da lista ativa e o histórico é mantido.</p>
+                      <button type="button" disabled={busy || !active} onClick={() => void confirmArchive()}>Confirmar arquivamento</button>
+                    </section>
+                  ) : active && viewed && (
+                    <section aria-label="Dados do registro">
+                      <h3>{active.name}</h3>
+                      <dl>{chatFields(viewed, records, org).map((item) => (
+                        <div key={item.key}><dt>{item.label}</dt><dd>{showValue(item, viewed.values[item.key])}</dd></div>
+                      ))}</dl>
+                      {canOpenRecordForm(active.kind) && <button type="button" onClick={() => { setAction("edit"); openDraft(newDraft(active.kind, active)); }}>Editar este registro</button>}
+                    </section>
+                  )
+                ) : (
+                  <section aria-label="Lista de registros">
+                    <label>Buscar por nome <input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setResultPage(0); }} /></label>
+                    {results.length ? (
+                      <>
+                        <ul>{results.slice(resultPage * RECORDS_PER_PAGE, (resultPage + 1) * RECORDS_PER_PAGE).map((record) => (
+                          <li key={record.id}>
+                            <button type="button" onClick={() => {
+                              setActiveRecord(record);
+                              setFieldError("");
+                              if (action === "edit") openDraft(newDraft(record.kind, record));
+                            }}>{record.name}</button>
+                            {" · "}{labels[record.status] || record.status}
+                          </li>
+                        ))}</ul>
+                        {results.length > RECORDS_PER_PAGE && <div className="intelligence-suggestions">
+                          <button type="button" disabled={!resultPage} onClick={() => setResultPage(resultPage - 1)}>Anterior</button>
+                          <span>Página {resultPage + 1} de {Math.ceil(results.length / RECORDS_PER_PAGE)}</span>
+                          <button type="button" disabled={(resultPage + 1) * RECORDS_PER_PAGE >= results.length} onClick={() => setResultPage(resultPage + 1)}>Próxima</button>
+                        </div>}
+                      </>
+                    ) : <p>Nenhum registro encontrado.</p>}
+                  </section>
+                )}
+                {fieldError && <p className="error" role="alert">{fieldError}</p>}
+                {activeRecord && !draft && <button type="button" disabled={busy} onClick={() => { setActiveRecord(undefined); setFieldError(""); }}>Voltar à lista</button>}
+                {kind && !draft && !activeRecord && <button type="button" onClick={() => { setKind(undefined); setSearch(""); setResultPage(0); }}>Trocar tipo de registro</button>}
+                <button type="button" disabled={busy} onClick={resetAction}>{draft || action === "archive" ? "Cancelar" : "Voltar às ações"}</button>
+              </section>
             )}
-            <button
-              className="primary"
-              disabled={busy || !!preview || !!rule || listening || !text.trim()}
-            >
-              Enviar
-            </button>
-          </form>
-          <small className="intelligence-note" role="status">
-            {listening
-              ? "Ouvindo… Pressione o microfone para cancelar."
-              : voiceNotice || (SpeechRecognition
-                ? "O ditado pode usar o serviço de reconhecimento de voz do navegador."
-                : "Ditado indisponível neste navegador. Digite sua mensagem.")}
-          </small>
+          </div>
           {report?.overdue_income > 0 && (
             <small className="intelligence-note">
               Recebimentos vencidos · {money(report.overdue_income)}
