@@ -8,9 +8,9 @@ const features = [
   ["Alertas financeiros", false],
   ["Consultas básicas pelo assistente", false],
   ["Análises financeiras inteligentes", true],
-  ["Cadastros pelo chat", true],
-  ["Parcelamentos pelo chat", true],
-  ["Importação pelo chat", true],
+  ["Cadastros guiados", true],
+  ["Parcelamentos no assistente", true],
+  ["Importação de planilhas", true],
   ["Automações e lembretes avançados", true],
   ["Relatórios inteligentes", true],
 ] as const;
@@ -27,24 +27,24 @@ export function IntelligenceShowcase({ singleOffer = false }: { singleOffer?: bo
         </span>
         <h2 id="intelligence-title">Conheça o MD Flux Intelligence</h2>
         <p>
-          Seu assistente trabalha com você. Pergunte, cadastre, consulte e
-          automatize.
+          Cadastre, consulte e edite seus registros pelo assistente. Escolha uma
+          ação e preencha uma informação por vez.
         </p>
         <a href={singleOffer ? "#planos" : "#comparar-planos"} className="secondary">
           {singleOffer ? "Ver a assinatura" : "Comparar os planos"}
         </a>
       </div>
       <figure>
-        <figcaption>Conversa demonstrativa · valores ilustrativos</figcaption>
+        <figcaption>Consulta demonstrativa · valores ilustrativos</figcaption>
         <p>
-          <strong>Você</strong>Quanto tenho para receber este mês?
+          <strong>Financeiro</strong>Quanto tenho para receber?
         </p>
         <p>
           <strong>Assistente</strong>Você tem R$ 8.450 a receber. Desse valor,
-          R$ 2.300 estão atrasados. Deseja preparar as cobranças?
+          R$ 2.300 estão atrasados.
         </p>
         <p>
-          <strong>Você</strong>Sim, prepare as cobranças.
+          <strong>Financeiro</strong>Preparar cobranças
         </p>
         <p>
           <strong>Assistente</strong>Preparei as mensagens para os clientes em
@@ -63,7 +63,7 @@ export function PlanComparison({ choose }: { choose: (plan: string) => void }) {
       </h2>
       <p>
         Com o Profissional, use o MD Flux Intelligence para analisar as finanças
-        e executar tarefas pelo chat.
+        e executar tarefas guiadas.
       </p>
       <div
         className="comparison-scroll"
