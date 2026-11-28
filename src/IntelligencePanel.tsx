@@ -3,7 +3,7 @@ import { Sparkles, X } from "lucide-react";
 import { contactNumber } from "./commercial.mjs";
 import { endpoint, rpc } from "./api";
 import { money, summarize } from "./domain.mjs";
-import { interpretFinance, normalize } from "./intelligence.mjs";
+import { interpretFinance, normalize, smallTalk } from "./intelligence.mjs";
 import { labels, modules, type Kind, type Org, type Row } from "./model";
 import { answer, buildRows, chatFields, newDraft, showValue, type ChatDraft } from "./chat-records";
 
@@ -21,6 +21,20 @@ type Action = "create" | "view" | "edit" | "archive";
 const actionLabels: Record<Action, string> = { create: "Cadastrar", view: "Consultar", edit: "Editar", archive: "Arquivar" };
 const kinds = Object.keys(modules) as Kind[];
 const RECORDS_PER_PAGE = 10;
+const recordWords: Record<Kind, RegExp> = {
+  client: /\bclientes?\b/, supplier: /\bfornecedores?\b|\bfornecedor\b/,
+  quote: /\borcamentos?\b/, proposal: /\bpropostas?\b/, contract: /\bcontratos?\b/,
+  order: /\b(?:os|ordens? de servico)\b/,
+  income: /\b(?:entradas?|receitas?|contas? a receber)\b/,
+  expense: /\b(?:saidas?|despesas?|boletos?|contas? a pagar)\b/,
+  product: /\b(?:produtos?|servicos?)\b/, ticket: /\bchamados?\b/,
+};
+const financeShortcuts: Record<string, string> = {
+  receivables: "Quanto tenho para receber?", payables: "Quanto tenho para pagar?",
+  overdue: "Quais contas estão vencidas?", cash: "Analise meu caixa",
+  collections: "Preparar cobranças", upcoming: "Quais contas vencem nos próximos 7 dias?",
+};
+
 
 export function Intelligence({
   org,
@@ -48,6 +62,7 @@ export function Intelligence({
   const lastQuery = useRef<{ intent: string; period: string } | undefined>(
     undefined,
   );
+  const conversationLock = useRef(false);
   const historyRef = useRef<HTMLDivElement>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const open = embedded || drawerOpen;
@@ -59,7 +74,6 @@ export function Intelligence({
   const [fieldValue, setFieldValue] = useState("");
   const [fieldError, setFieldError] = useState("");
   const [request, setRequest] = useState("");
-  const [requestFeedback, setRequestFeedback] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState<ChatDraft>();
   const [busy, setBusy] = useState(false);
@@ -183,51 +197,261 @@ export function Intelligence({
     }
   }
 
-  async function askForAction() {
+  function localIntent(message: string) {
+    const words = normalize(message);
+    const type = kinds.find((key) => recordWords[key].test(words));
+    const verb = /\b(arquiv\w*|exclu\w*|apag\w*|edit\w*|alter\w*|atualiz\w*|corrig\w*|cadastr(?:ar|a|e|em)|cri(?:ar|a|e|em)|lanc\w*|registr\w*|list\w*|mostr\w*|consult\w*|exib\w*|visualiz\w*|ver)\b/.exec(words)?.[1];
+    if (!type) return null;
+    if (!verb) return /^(?:quais|quantos|quantas|quem|meus|minhas|cadastros)\b/.test(words) ? { action: "view", kind: type } : null;
+    const operation = /^(arquiv|exclu|apag)/.test(verb) ? "archive" : /^(edit|alter|atualiz|corrig)/.test(verb) ? "edit" : /^(cadastr|cri|lanc|registr)/.test(verb) ? "create" : "view";
+    return { action: operation, kind: type };
+  }
+
+  function relevantRecords(recordKind: Kind, message: string) {
+    const pool = records.filter((item) => item.kind === recordKind && !item.archived);
+    const query = " " + normalize(message).replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+    const matches = pool.filter((item) => {
+      const name = normalize(item.name).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+      return name.length > 1 && query.includes(" " + name + " ");
+    });
+    return matches;
+  }
+
+  async function sendConversation() {
+    if (conversationLock.current) return;
+    conversationLock.current = true;
+    try {
+      await submitConversation();
+    } finally {
+      conversationLock.current = false;
+    }
+  }
+
+  async function submitConversation() {
     const message = request.trim();
-    if (!message || busy || action) return;
-    setRequestFeedback("");
+    if (!message || busy || preview || rule) return;
+    setRequest("");
+    add("Você", message);
+    const words = normalize(message);
+    const confirmed = /^(sim|confirmar|confirmo|salvar|gravar)( registro| cadastro| alteracoes| arquivamento)?[.!]?$/.test(words);
+    if (/^(cancelar|cancela|desistir)$/.test(words) && action) {
+      resetAction();
+      add("Assistente", "Operação cancelada.");
+      return;
+    }
+    if (confirmed && action === "archive" && activeRecord) {
+      await confirmArchive();
+      return;
+    }
+    if (draft) {
+      if (!draft.row && /^(revisar|ver previa|sem outros dados|pular opcionais)[.!]?$/.test(words)) {
+        const values = { ...draft.values };
+        for (const item of fields) {
+          if (item.optional && values[item.key] === undefined) values[item.key] = "";
+        }
+        const remaining = fields.find((item) => values[item.key] === undefined);
+        openDraft({ ...draft, values, pickingField: false, editing: undefined });
+        add("Assistente", remaining
+          ? "Ainda preciso de " + remaining.label.toLowerCase() + " para preparar a prévia."
+          : "Confira a prévia. Diga salvar para gravar ou escolha o campo que deseja corrigir.");
+        return;
+      }
+      if (draft.pickingField) {
+        const separator = message.indexOf(":");
+        const fieldName = separator < 0 ? message : message.slice(0, separator);
+        const replacement = separator < 0 ? undefined : message.slice(separator + 1).trim();
+        const name = normalize(fieldName).replace(/^(?:corrigir|editar|alterar)\s+/, "");
+        const possible = fields.filter((item) => name && (normalize(item.label).includes(name) || item.key === name));
+        if (possible.length === 1) {
+          const selected = possible[0];
+          if (replacement) {
+            try {
+              const value = selected.choices ? selected.choices.find((item) => normalize(item.label) === normalize(replacement))?.value : answer(selected, replacement, draft);
+              if (!value) throw new Error("Escolha uma das opções para esse campo.");
+              openDraft({ ...draft, values: { ...draft.values, [selected.key]: value }, pickingField: false, editing: undefined });
+              add("Assistente", "Valor atualizado na prévia. Confira e diga salvar para aplicar.");
+            } catch (error) {
+              setFieldError(error instanceof Error ? error.message : "Confira o valor.");
+            }
+          } else {
+            openDraft({ ...draft, pickingField: false, editing: selected.key });
+            add("Assistente", "Qual é o novo valor de " + selected.label.toLowerCase() + "?");
+          }
+        } else add("Assistente", "Qual campo deseja editar? Você pode digitar o nome do campo ou selecioná-lo.");
+        return;
+      }
+      if (!field) {
+        if (confirmed) await confirmRecord();
+        else {
+          openDraft({ ...draft, pickingField: true });
+          add("Assistente", "Diga salvar para gravar ou selecione o campo que deseja corrigir.");
+        }
+        return;
+      }
+      if (field.optional && /^(pular|nenhum|sem|sem vinculo|sem lembrete)$/.test(words)) {
+        applyAnswer("", true);
+        return;
+      }
+      const options = field.choices;
+      if (options) {
+        const matches = options.filter((option) => [option.label, option.value].some((label) => normalize(label) === words));
+        const chosen = matches.length === 1 ? matches[0] : /^\d+$/.test(words) ? options[Number(words) - 1] : undefined;
+        if (!chosen) {
+          setFieldError("Escolha uma das opções para " + field.label.toLowerCase() + ".");
+          return;
+        }
+        applyAnswer(chosen.value);
+      } else applyAnswer(message);
+      return;
+    }
+    if (/\b(nao|nunca)\b/.test(words)) {
+      add("Assistente", "Certo. Nenhuma alteração foi feita.");
+      return;
+    }
+    if (kind && action && !activeRecord && action !== "create" && !localIntent(message)) {
+      const found = relevantRecords(kind, message);
+      if (found.length === 1) {
+        setActiveRecord(found[0]);
+        if (action === "edit") openDraft(newDraft(kind, found[0]));
+        if (action === "archive") add("Assistente", "Confirme se deseja arquivar " + found[0].name + ".");
+        return;
+      }
+      if (found.length > 1) {
+        if (found.every((item) => item.name === found[0].name)) setSearch(found[0].name);
+        add("Assistente", "Encontrei mais de um registro. Selecione na lista.");
+        return;
+      }
+    }
+    const correction = /^(?:por favor[,\s]+)?(?:edite|editar|altere|alterar|atualize|atualizar|mude|troque|corrija|corrigir)\s+(?:o\s+)?(nome|e-?mail|telefone)(?:\s+(?:do|da)\s+(?:cliente|fornecedor)\s+|\s*:\s*)(.+?)\s+para\s+(.+?)\s*$/iu.exec(message);
+    const correctedContacts = correction ? records.filter((item) =>
+      (item.kind === "client" || item.kind === "supplier") && !item.archived && normalize(item.name.trim()) === normalize(correction[2].trim())
+    ) : [];
+    if (correction && !correctedContacts.length) {
+      add("Assistente", "Não encontrei esse contato pelo nome completo. Confira o nome no cadastro e tente novamente.");
+      return;
+    }
+    if (correctedContacts.length > 1 && !localIntent(message)) {
+      add("Assistente", "Encontrei mais de um contato com esse nome. Informe se é cliente ou fornecedor e selecione o registro.");
+      return;
+    }
+    const greeting = smallTalk(message);
+    if (greeting) {
+      add("Assistente", greeting);
+      return;
+    }
     setBusy(true);
     try {
-      if (/\b(nao|nunca)\b/.test(normalize(message))) {
-        setRequestFeedback("Escolha nos botões a ação que deseja realizar.");
+      // The server forwards only navigation vocabulary to the model.
+      let suggestion = demo ? null : await endpoint("intelligence-cloud", { org: org.id, message }).catch(() => null);
+      const explicit = localIntent(message);
+      if (correction) suggestion = { action: "edit", kind: explicit?.kind ?? correctedContacts[0]?.kind };
+      if (!suggestion?.action) suggestion = explicit;
+      if (!suggestion?.action && action === "view" && activeRecord && /^(corrig|edit|alter|atualiz)\w*\s/.test(words)) {
+        suggestion = { action: "edit", kind: activeRecord.kind };
+      }
+      const financial = interpretFinance(message, lastQuery.current);
+      const recognizedFinance = financial?.intent && !financial.unsupported;
+      if (suggestion?.action === "finance" || (recognizedFinance && !explicit && (!suggestion?.action || suggestion.action === "view"))) {
+        if (!financeRole) throw new Error("Seu perfil não permite consultar o financeiro.");
+        if (financial?.unsupported) throw new Error("Esse período ainda não está disponível no chat. Você pode consultar o mês atual ou, para valores recebidos, pagos e resultado de caixa, o mês anterior.");
+        const shortcut = suggestion?.kind && Object.hasOwn(financeShortcuts, suggestion.kind) ? financeShortcuts[suggestion.kind] : message;
+        resetAction();
+        await run(recognizedFinance && suggestion?.kind !== "collections" ? message : shortcut, true);
         return;
       }
-      const suggestion = await endpoint("intelligence-cloud", { org: org.id, message });
-      if (suggestion.action === "finance") {
-        const shortcuts: Record<string, string> = {
-          receivables: "Quanto tenho para receber?", payables: "Quanto tenho para pagar?",
-          overdue: "Quais contas estão vencidas?", cash: "Analise meu caixa", collections: "Preparar cobranças",
-        };
-        if (!financeRole || !Object.hasOwn(shortcuts, suggestion.kind)) throw new Error("Consulta financeira indisponível para seu perfil.");
-        setRequest("");
-        await run(shortcuts[suggestion.kind]);
-        return;
-      }
-      if (!Object.hasOwn(actionLabels, suggestion.action) || !Object.hasOwn(modules, suggestion.kind)) {
-        setRequestFeedback("Não consegui identificar a ação. Selecione uma opção acima.");
+      if (!suggestion || !Object.hasOwn(actionLabels, suggestion.action) || !Object.hasOwn(modules, suggestion.kind)) {
+        add("Assistente", "Não consegui identificar o pedido. Diga qual informação quer consultar ou qual registro quer cadastrar, editar ou arquivar.");
         return;
       }
       const nextAction = suggestion.action as Action;
       const nextKind = suggestion.kind as Kind;
       if ((nextAction !== "view" && !canOpenRecordForm(nextKind)) || (nextAction === "archive" && !canArchive)) {
-        throw new Error("Esta ação exige permissão no seu perfil.");
+        throw new Error("Seu perfil não permite esta ação.");
       }
       resetAction();
-      setRequest("");
       setAction(nextAction);
       setKind(nextKind);
-      if (nextAction === "create") openDraft(newDraft(nextKind));
+      if (nextAction === "create") {
+        const next = newDraft(nextKind);
+        const match = /^\s*(?:por favor[,\s]+)?(?:cadastre|cadastra|cadastrar|registre|crie|adicione)\s+(?:um[a]?\s+)?(?:cliente|fornecedor)\s+(?:(chamad[oa]|de nome|com (?:o )?nome)\s+)?["“]?([\p{L}][\p{L}\p{M} .&'’-]{0,199}?)["”]?[.!]?\s*$/iu.exec(message);
+        const name = match?.[2]?.trim();
+        if (name && (match?.[1] || name.includes(" ")) && explicit?.action === "create" && explicit.kind === nextKind &&
+            (nextKind === "client" || nextKind === "supplier") &&
+            !/\b(com|para|e|novo|nova|teste|qualquer|cpf|cnpj|telefone|email|endereco|whatsapp|observacao|edite|mostre|arquive)\b/.test(normalize(name))) {
+          next.values.name = name;
+          next.values.status = "active";
+          await saveRecords(next.operation, buildRows(next, org, true));
+          resetAction();
+          add("Assistente", name + " foi cadastrado. Você pode adicionar outros dados pedindo para editar o cadastro.");
+        } else {
+          const fields = chatFields(next, records, org);
+          const fill = (key: string, value: string | undefined) => {
+            const field = fields.find((item) => item.key === key);
+            if (field && value) {
+              try {
+                next.values[key] = field.choices ? value : answer(field, value, next);
+              } catch {
+                // The conversation will ask for any value that failed validation.
+              }
+            }
+          };
+          if (nextKind === "income" || nextKind === "expense") {
+            const amounts = [...message.matchAll(/R\$\s*(\d+(?:\.\d{3})*(?:,\d{1,2})?)/gi)];
+            if (amounts.length === 1 && !/\b(por parcela|cada parcela)\b/.test(words)) {
+              fill("amount", amounts[0][1]);
+              const description = /(?:^|\s)(?:entrada|sa[ií]da|receita|despesa|boleto|conta a (?:pagar|receber))\s+(?:de\s+)?(.+?)\s+(?:de|no valor de|por)\s+R\$/i.exec(message);
+              fill("name", description?.[1]);
+            }
+            const dates = [...message.matchAll(/\b(?:venc[ií]vel|vence|vencimento|vencendo)(?:\s+(?:em|no dia|dia))?\s+(\d{1,2}\/\d{1,2}\/\d{4}|hoje|amanh[aã])(?=\s|[,.!?;]|$)/gi)];
+            if (dates.length === 1) fill("due", dates[0][1]);
+            const installments = /\b(?:em\s+)?(\d{1,3})\s*(?:parcelas(?: mensais)?|x)\b/.exec(words);
+            if (installments && Number(installments[1]) >= 2 && Number(installments[1]) <= 300 && !/\b(por parcela|cada parcela|semanais|quinzenais)\b/.test(words)) {
+              fill("mode", "installments");
+              next.values.count = installments[1];
+            } else if (/\b(a vista|sem parcelas|parcela unica)\b/.test(words)) fill("mode", "single");
+            const reminder = /\b(?:lembrete|lembre|avise)(?:\s+(?:em|no dia|dia))?\s+(\d{1,2}\/\d{1,2}\/\d{4}|hoje|amanh[aã])(?=\s|[,.!?;]|$)/i.exec(message);
+            if (next.values.due) fill("reminder", reminder?.[1]);
+          }
+          openDraft(next);
+          add("Assistente", Object.keys(next.values).length
+            ? "Preenchi os dados que identifiquei. Diga revisar para pular os campos opcionais."
+            : "Vamos criar o registro. Responda no chat à pergunta da etapa atual.");
+        }
+        return;
+      }
+      const matches = correction ? correctedContacts.filter((item) => item.kind === nextKind)
+        : action === "view" && activeRecord?.kind === nextKind && !explicit && nextAction === "edit" ? [activeRecord]
+        : relevantRecords(nextKind, message);
+      if (matches.length === 1) {
+        setActiveRecord(matches[0]);
+        if (nextAction === "edit") {
+          const next = newDraft(nextKind, matches[0]);
+          const key = correction && ({ nome: "name", email: "email", telefone: "phone" } as Record<string, string>)[normalize(correction[1]).replace("-", "")];
+          const target = key && chatFields(next, records, org).find((item) => item.key === key);
+          if (target && correction && (nextKind === "client" || nextKind === "supplier") && !/[\r\n;]|\b(e tamb[eé]m|e (?:edite|mude|altere|apague)|para .+ para)\b/i.test(correction[3])) {
+            next.values[target.key] = answer(target, correction[3], next);
+            await saveRecords(next.operation, buildRows(next, org, true));
+            resetAction();
+            add("Assistente", "Alterei " + target.label.toLowerCase() + " no cadastro de " + matches[0].name + ".");
+            return;
+          }
+          openDraft(next);
+          add("Assistente", "Encontrei " + matches[0].name + ". Diga o campo que quer alterar ou use o formato campo: novo valor.");
+        } else if (nextAction === "archive") add("Assistente", "Confirme se deseja arquivar " + matches[0].name + ".");
+      } else if (matches.length > 1) {
+        if (matches.every((item) => item.name === matches[0].name)) setSearch(matches[0].name);
+        add("Assistente", "Encontrei mais de um registro. Selecione na lista.");
+      } else if (nextAction !== "view") add("Assistente", "Qual registro? Digite o nome ou selecione na lista.");
     } catch (error) {
-      const detail = error instanceof Error ? error.message : "";
-      setRequestFeedback(detail.includes("permissão") || detail.includes("perfil") ? detail : "IA indisponível agora. Escolha a ação nos botões.");
+      resetAction();
+      add("Assistente", error instanceof Error ? error.message : "Não foi possível concluir o pedido.");
     } finally {
       setBusy(false);
     }
   }
 
-  async function run(value: string) {
-    if (busy || preview || rule || action || !financeRole) return;
+  async function run(value: string, fromConversation = false) {
+    if ((!fromConversation && (busy || action)) || preview || rule || !financeRole) return;
     setBusy(true);
     setCollections([]);
     try {
@@ -565,27 +789,17 @@ export function Intelligence({
             )}
             {!action && (
               <section className="intelligence-opening" aria-label="Ações do assistente">
-                <h2>O que você quer fazer?</h2>
-                <div className="intelligence-suggestions">
+                <details>
+                  <summary>Ações rápidas</summary>
+                  <div className="intelligence-suggestions">
                   {(Object.keys(actionLabels) as Action[]).filter((item) => item === "view" || (writable.length > 0 && (item !== "archive" || canArchive))).map((item) => (
                     <button key={item} type="button" disabled={busy || !!preview || !!rule} onClick={() => {
                       resetAction();
                       setAction(item);
                     }}>{actionLabels[item]}</button>
                   ))}
-                </div>
-                {!demo && <details className="intelligence-record-action">
-                  <summary>Pedir ajuda à IA</summary>
-                  <form onSubmit={(event) => { event.preventDefault(); void askForAction(); }}>
-                    <label>Que ação você quer fazer?
-                      <input value={request} onChange={(event) => setRequest(event.target.value)} maxLength={300}
-                        placeholder="Exemplo: me mostre os clientes cadastrados" />
-                    </label>
-                    <small>Descreva a ação sem nomes ou dados pessoais. A IA abre a etapa correspondente.</small>
-                    <button type="submit" className="primary" disabled={busy || !!preview || !!rule || !request.trim()}>Identificar ação</button>
-                    {requestFeedback && <p role="status">{requestFeedback}</p>}
-                  </form>
-                </details>}
+                  </div>
+                </details>
               </section>
             )}
             {messages.map((message, index) => (
@@ -843,6 +1057,13 @@ export function Intelligence({
               </section>
             )}
           </div>
+          <form onSubmit={(event) => { event.preventDefault(); void sendConversation(); }}>
+            <input aria-label="Mensagem para o assistente" value={request} maxLength={300}
+              onChange={(event) => setRequest(event.target.value)}
+              placeholder={field ? field.label : "O que você precisa fazer no seu negócio?"}
+              disabled={busy || !!preview || !!rule} />
+            <button className="primary" type="submit" disabled={busy || !!preview || !!rule || !request.trim()}>Enviar</button>
+          </form>
           {report?.overdue_income > 0 && (
             <small className="intelligence-note">
               Recebimentos vencidos · {money(report.overdue_income)}

@@ -2,16 +2,16 @@ import { body, checked, limit, member, result, wrap } from "../lib/core.mjs";
 
 const actions = new Set(["create", "view", "edit", "archive"]);
 const records = new Set(["client", "supplier", "quote", "proposal", "contract", "order", "income", "expense", "product", "ticket"]);
-const finance = new Set(["receivables", "payables", "overdue", "cash", "collections"]);
+const finance = new Set(["receivables", "payables", "overdue", "cash", "collections", "upcoming"]);
 // Forward only known navigation vocabulary. Never send names, values or customer records.
 const vocabulary = new Set((
   "abrir acesso adicionar agendar agenda alterar altere apagar arquivar arquive atualizar atualize baixar boleto boletos caixa " +
-  "cadastrar cadastrados cadastradas cadastro cadastros cadastre cliente clientes cobranca cobrancas consultar consulte conta contas " +
+  "cadastra cadastrar cadastrados cadastradas cadastro cadastros cadastre cliente clientes cobranca cobrancas consultar consulte conta contas " +
   "contrato contratos criar crie credito dados deletar despesa despesas editar edite encerrar entrada entradas estoque excluir " +
   "exiba exibir fornecedor fornecedores gerar gere gravar incluir lancamento lancamentos lancar lance listar liste mudar mude mostrar " +
   "mostre novo nova orcamento orcamentos ordem ordens os pagar pagamento pagamentos parcelar parcela parcelas pendente pendentes " +
-  "preparar prepare produto produtos profissional proposta propostas quero quanto receber recebimentos receita receitas registrar " +
-  "registre relatorio relatorios remover resultado saida saidas salvar servico servicos suporte chamado chamados trocar vencidas vencidos ver visualizar"
+  "proximo proximos semana vencimento vencimentos total saldo analisar analise balanco faturamento faturou faturei vendi vendido vendas lucro lucros custos saldo liquidado paguei gastei recebi recebido recebidas compromissos preparar prepare produto produtos profissional proposta propostas quero quanto receber recebimentos receita receitas registrar " +
+  "registre relatorio relatorios remover resultado saida saidas salvar servico servicos suporte chamado chamados trocar corrija corrigir vence vencem vencendo atrasado atrasados atrasada atrasadas inadimplente inadimplentes vencidas vencidos ver visualizar"
 ).split(" "));
 
 export default wrap(async (req) => {
@@ -44,7 +44,7 @@ export default wrap(async (req) => {
           "Classifique a intenção de navegação em português no MD Flux. Você recebe palavras-chave e não executa ações.",
           "Responda em uma linha, só no formato ação:tipo. Ações: create (cadastrar), view (listar/consultar), edit (editar), archive (arquivar/excluir).",
           "Tipos: client cliente, supplier fornecedor, quote orçamento, proposal proposta, contract contrato, order OS, income entrada/receita/conta a receber, expense saída/despesa/boleto/conta a pagar, product produto/serviço, ticket chamado.",
-          "Para consultas de valores ou totais, use finance:receivables, finance:payables, finance:overdue ou finance:cash. Para preparar cobranças use finance:collections.",
+          "Para consultas de valores ou totais, use finance:receivables, finance:payables, finance:overdue ou finance:cash. Para próximos vencimentos use finance:upcoming. Para preparar cobranças use finance:collections.",
           "Se o pedido for ambíguo, use none. Não acrescente texto, nomes ou pontuação além dos dois-pontos."
         ].join(" ") }, { role: "user", content: keywords }],
         max_completion_tokens: 32,
