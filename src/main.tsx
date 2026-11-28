@@ -1929,6 +1929,7 @@ function Workspace({ demo, path }: { demo: boolean; path: string }) {
       throw new Error("Seu perfil não permite salvar este tipo de registro.");
     }
     if (demo) {
+      if (entries.length === 1 && entries[0].kind === "product") return persist(entries[0]);
       const additions = entries.map((entry) => ({
         ...entry, id: entry.id || crypto.randomUUID(), org_id: org!.id,
         version: (entry.version || 0) + 1,
