@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Sparkles, X } from "lucide-react";
 import { contactNumber } from "./commercial.mjs";
-import { rpc } from "./api";
+import { endpoint, rpc } from "./api";
 import { money, summarize } from "./domain.mjs";
 import { interpretFinance, normalize } from "./intelligence.mjs";
 import { labels, modules, type Kind, type Org, type Row } from "./model";
@@ -58,6 +58,8 @@ export function Intelligence({
   const [resultPage, setResultPage] = useState(0);
   const [fieldValue, setFieldValue] = useState("");
   const [fieldError, setFieldError] = useState("");
+  const [request, setRequest] = useState("");
+  const [requestFeedback, setRequestFeedback] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState<ChatDraft>();
   const [busy, setBusy] = useState(false);
@@ -176,6 +178,49 @@ export function Intelligence({
       add("Assistente", "Registro arquivado. O histórico foi mantido.");
     } catch (error) {
       setFieldError(error instanceof Error ? error.message : "Não foi possível arquivar o registro.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function askForAction() {
+    const message = request.trim();
+    if (!message || busy || action) return;
+    setRequestFeedback("");
+    setBusy(true);
+    try {
+      if (/\b(nao|nunca)\b/.test(normalize(message))) {
+        setRequestFeedback("Escolha nos botões a ação que deseja realizar.");
+        return;
+      }
+      const suggestion = await endpoint("intelligence-cloud", { org: org.id, message });
+      if (suggestion.action === "finance") {
+        const shortcuts: Record<string, string> = {
+          receivables: "Quanto tenho para receber?", payables: "Quanto tenho para pagar?",
+          overdue: "Quais contas estão vencidas?", cash: "Analise meu caixa", collections: "Preparar cobranças",
+        };
+        if (!financeRole || !Object.hasOwn(shortcuts, suggestion.kind)) throw new Error("Consulta financeira indisponível para seu perfil.");
+        setRequest("");
+        await run(shortcuts[suggestion.kind]);
+        return;
+      }
+      if (!Object.hasOwn(actionLabels, suggestion.action) || !Object.hasOwn(modules, suggestion.kind)) {
+        setRequestFeedback("Não consegui identificar a ação. Selecione uma opção acima.");
+        return;
+      }
+      const nextAction = suggestion.action as Action;
+      const nextKind = suggestion.kind as Kind;
+      if ((nextAction !== "view" && !canOpenRecordForm(nextKind)) || (nextAction === "archive" && !canArchive)) {
+        throw new Error("Esta ação exige permissão no seu perfil.");
+      }
+      resetAction();
+      setRequest("");
+      setAction(nextAction);
+      setKind(nextKind);
+      if (nextAction === "create") openDraft(newDraft(nextKind));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "";
+      setRequestFeedback(detail.includes("permissão") || detail.includes("perfil") ? detail : "IA indisponível agora. Escolha a ação nos botões.");
     } finally {
       setBusy(false);
     }
@@ -529,6 +574,18 @@ export function Intelligence({
                     }}>{actionLabels[item]}</button>
                   ))}
                 </div>
+                {!demo && <details className="intelligence-record-action">
+                  <summary>Pedir ajuda à IA</summary>
+                  <form onSubmit={(event) => { event.preventDefault(); void askForAction(); }}>
+                    <label>Que ação você quer fazer?
+                      <input value={request} onChange={(event) => setRequest(event.target.value)} maxLength={300}
+                        placeholder="Exemplo: me mostre os clientes cadastrados" />
+                    </label>
+                    <small>Descreva a ação sem nomes ou dados pessoais. A IA abre a etapa correspondente.</small>
+                    <button type="submit" className="primary" disabled={busy || !!preview || !!rule || !request.trim()}>Identificar ação</button>
+                    {requestFeedback && <p role="status">{requestFeedback}</p>}
+                  </form>
+                </details>}
               </section>
             )}
             {messages.map((message, index) => (
