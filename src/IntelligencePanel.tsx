@@ -3,7 +3,7 @@ import { Sparkles, X } from "lucide-react";
 import { contactNumber } from "./commercial.mjs";
 import { endpoint, rpc } from "./api";
 import { money, summarize } from "./domain.mjs";
-import { interpretFinance, normalize } from "./intelligence.mjs";
+import { interpretFinance, normalize, smallTalk } from "./intelligence.mjs";
 import { labels, modules, type Kind, type Org, type Row } from "./model";
 import { answer, buildRows, chatFields, newDraft, showValue, type ChatDraft } from "./chat-records";
 
@@ -309,6 +309,11 @@ export function Intelligence({
         return;
       }
     }
+    const greeting = smallTalk(message);
+    if (greeting) {
+      add("Assistente", greeting);
+      return;
+    }
     setBusy(true);
     try {
       // The server forwards only navigation vocabulary to the model.
@@ -322,6 +327,7 @@ export function Intelligence({
       const recognizedFinance = financial?.intent && !financial.unsupported;
       if (suggestion?.action === "finance" || (recognizedFinance && !explicit && (!suggestion?.action || suggestion.action === "view"))) {
         if (!financeRole) throw new Error("Seu perfil não permite consultar o financeiro.");
+        if (financial?.unsupported) throw new Error("Esse período ainda não está disponível no chat. Você pode consultar o mês atual ou, para valores recebidos, pagos e resultado de caixa, o mês anterior.");
         const shortcut = suggestion?.kind && Object.hasOwn(financeShortcuts, suggestion.kind) ? financeShortcuts[suggestion.kind] : message;
         resetAction();
         await run(recognizedFinance && suggestion?.kind !== "collections" ? message : shortcut, true);
@@ -365,7 +371,7 @@ export function Intelligence({
           };
           if (nextKind === "income" || nextKind === "expense") {
             const amounts = [...message.matchAll(/R\$\s*(\d+(?:\.\d{3})*(?:,\d{1,2})?)/gi)];
-            if (amounts.length === 1) {
+            if (amounts.length === 1 && !/\b(por parcela|cada parcela)\b/.test(words)) {
               fill("amount", amounts[0][1]);
               const description = /(?:^|\s)(?:entrada|sa[ií]da|receita|despesa|boleto|conta a (?:pagar|receber))\s+(?:de\s+)?(.+?)\s+(?:de|no valor de|por)\s+R\$/i.exec(message);
               fill("name", description?.[1]);
@@ -399,7 +405,7 @@ export function Intelligence({
           const next = newDraft(nextKind, matches[0]);
           const key = correction && ({ nome: "name", email: "email", telefone: "phone" } as Record<string, string>)[normalize(correction[1]).replace("-", "")];
           const target = key && chatFields(next, records, org).find((item) => item.key === key);
-          if (target && correction && !/[\r\n;]/.test(correction[3])) {
+          if (target && correction && !/[\r\n;]|\b(e tamb[eé]m|e (?:edite|mude|altere|apague)|para .+ para)\b/i.test(correction[3])) {
             next.values[target.key] = answer(target, correction[3], next);
             await saveRecords(next.operation, buildRows(next, org, true));
             resetAction();
