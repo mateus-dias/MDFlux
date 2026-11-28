@@ -2009,15 +2009,17 @@ function Workspace({ demo, path }: { demo: boolean; path: string }) {
       notify("Lançamento e parcelas futuras salvos.");
     }
   }
+  async function archiveRecord(r: Row) {
+    if (demo) setRows((a) => a.filter((x) => x.id !== r.id));
+    else {
+      await rpc("archive_record", { p_id: r.id, p_version: r.version });
+      await reload();
+    }
+  }
   async function archive(r: Row) {
-    if (!confirm("Arquivar “" + r.name + "”? O histórico será mantido."))
-      return;
+    if (!confirm("Arquivar “" + r.name + "”? O histórico será mantido.")) return;
     try {
-      if (demo) setRows((a) => a.filter((x) => x.id !== r.id));
-      else {
-        await rpc("archive_record", { p_id: r.id, p_version: r.version });
-        await reload();
-      }
+      await archiveRecord(r);
       notify("Registro arquivado.");
     } catch (e) {
       notify((e as Error).message);
@@ -2292,6 +2294,7 @@ function Workspace({ demo, path }: { demo: boolean; path: string }) {
               firstName={firstName}
               canOpenRecordForm={canAssistantCreate}
               saveRecords={saveChatRecords}
+              archiveRecord={archiveRecord}
             />
           )}
           {expired ? (

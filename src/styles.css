@@ -2043,3 +2043,16 @@ input[type="file"] {
   padding: clamp(.85rem, 3vw, 1.6rem); background: #fff; border-radius: 1rem;
   border: 1px solid #d8e6ff; box-shadow: none; white-space: normal;
 }
+
+.intelligence-history .intelligence-record-action { white-space: normal; }
+.intelligence-record-action form { display: grid; align-items: stretch; gap: .65rem; }
+.intelligence-record-action form h3 { margin: 0; }
+.intelligence-record-action input, .intelligence-record-action select { width: 100%; min-width: 0; }
+.intelligence-record-action input, .intelligence-record-action select, .intelligence-record-action button { min-height: 44px; }
+.intelligence-record-action dl { margin: .6rem 0; }
+.intelligence-record-action dl > div { padding: .45rem 0; border-bottom: 1px solid #dce8f5; }
+.intelligence-record-action dt { font-weight: 600; }
+.intelligence-record-action dd { margin-inline-start: 0; overflow-wrap: anywhere; }
+.intelligence-record-action ul { list-style: none; padding: 0; }
+.intelligence-record-action li { margin-block: .35rem; }
+.intelligence-record-action > button { margin: .6rem .35rem 0 0; }
