@@ -1803,7 +1803,7 @@ function Workspace({ demo, path }: { demo: boolean; path: string }) {
     [error, setError] = useState(""),
     [toast, setToast] = useState(""),
     [nav, setNav] = useState(false),
-    [editor, setEditor] = useState<{ kind: Kind; row?: Partial<Row>; inline: boolean } | null>(
+    [editor, setEditor] = useState<{ kind: Kind; row?: Partial<Row> } | null>(
       null,
     ),
     [detail, setDetail] = useState<Row | null>(null),
@@ -1874,7 +1874,6 @@ function Workspace({ demo, path }: { demo: boolean; path: string }) {
   useEffect(() => {
     setDetail(null);
     setNav(false);
-    setEditor((current) => current?.inline ? null : current);
   }, [path]);
   useEffect(() => {
     if (demo || !org) return;
@@ -1915,16 +1914,32 @@ function Workspace({ demo, path }: { demo: boolean; path: string }) {
   function navigate(p: string) {
     go(base + "/" + p);
   }
-  function create(k: Kind, r?: Partial<Row>, inline = false) {
+  function create(k: Kind, r?: Partial<Row>) {
     if (!canWrite(org!, k)) {
       notify("Seu perfil não permite esta ação.");
       return;
     }
     setEditor({
       kind: k,
-      inline,
       row: r || { data: { terms: org?.settings.document_terms || "" } },
     });
+  }
+  async function saveChatRecords(operation: string, entries: Partial<Row>[]) {
+    if (entries.some((entry) => !entry.kind || !canAssistantCreate(entry.kind))) {
+      throw new Error("Seu perfil não permite salvar este tipo de registro.");
+    }
+    if (demo) {
+      const additions = entries.map((entry) => ({
+        ...entry, id: entry.id || crypto.randomUUID(), org_id: org!.id,
+        version: (entry.version || 0) + 1,
+        created_at: rows.find((item) => item.id === entry.id)?.created_at || new Date().toISOString(),
+      } as Row));
+      const updated = new Set(additions.map((entry) => entry.id));
+      setRows((current) => [...additions, ...current.filter((entry) => !updated.has(entry.id))]);
+    } else {
+      await rpc("assistant_save_records", { p_org: org!.id, p_operation: operation, p_rows: entries });
+      await reload();
+    }
   }
   async function persist(r: Partial<Row>) {
     if (!org) return;
@@ -2275,24 +2290,7 @@ function Workspace({ demo, path }: { demo: boolean; path: string }) {
               embedded={overview}
               firstName={firstName}
               canOpenRecordForm={canAssistantCreate}
-              openRecordForm={(kind) => {
-                if (!canAssistantCreate(kind)) return false;
-                create(kind, undefined, overview);
-                return true;
-              }}
-              recordForm={editor?.inline && overview && (
-                <Editor
-                  key={editor.kind}
-                  kind={editor.kind}
-                  row={editor.row}
-                  rows={rows}
-                  org={org}
-                  demo={demo}
-                  inline
-                  onSave={persist}
-                  onClose={() => setEditor(null)}
-                />
-              )}
+              saveRecords={saveChatRecords}
             />
           )}
           {expired ? (
@@ -2445,7 +2443,7 @@ function Workspace({ demo, path }: { demo: boolean; path: string }) {
           ) : null}
         </main>
       </div>
-      {editor && !editor.inline && (
+      {editor && (
         <Editor
           kind={editor.kind}
           row={editor.row}
