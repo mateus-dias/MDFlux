@@ -5,29 +5,11 @@ import { documentKinds, labels, modules, type Kind, type Org, type Row } from ".
 type Choice = { value: string; label: string };
 type Field = { key: string; label: string; hint?: string; optional?: boolean; choices?: Choice[]; type?: "date" | "datetime" | "money" | "number" | "integer" | "signed" | "email" | "document"; max?: number };
 export type ChatDraft = { kind: Kind; row?: Row; values: Record<string, string>; operation: string; editing?: string; pickingField?: boolean; committing?: boolean };
-export type ChatSelection = { kind: Kind; candidates?: Row[] };
 
 export const chatKinds: Record<Kind, string> = {
   client: "cliente", supplier: "fornecedor", quote: "orçamento", proposal: "proposta", contract: "contrato",
   order: "ordem de serviço", income: "entrada", expense: "saída", product: "produto ou serviço", ticket: "chamado",
 };
-
-export const aliases: Record<string, Kind> = {
-  cliente: "client", fornecedor: "supplier", orcamento: "quote", proposta: "proposal", contrato: "contract",
-  os: "order", "o.s.": "order", "ordem de servico": "order", entrada: "income", receita: "income", "conta a receber": "income",
-  saida: "expense", despesa: "expense", boleto: "expense", "conta a pagar": "expense", produto: "product", servico: "product", chamado: "ticket",
-};
-
-export function pickChoice(text: string, choices: Choice[], partial = false) {
-  const query = normalize(text);
-  const byNumber = /^\d+$/.test(text) ? choices[Number(text) - 1] : undefined;
-  if (byNumber) return byNumber.value;
-  const equal = choices.filter((choice) => [choice.label, choice.value].some((value) => normalize(value) === query));
-  const matches = equal.length || !partial ? equal : choices.filter((choice) => normalize(choice.label).includes(query));
-  if (matches.length === 1) return matches[0].value;
-  if (matches.length > 1) throw new Error("Há mais de um resultado. Digite o número ou o nome completo.");
-  throw new Error("Nenhuma opção corresponde. Digite o número ou o nome da opção.");
-}
 
 const optional = (key: string, label: string, type?: Field["type"]): Field => ({ key, label, type, optional: true });
 const finance = (kind: Kind) => kind === "income" || kind === "expense";
@@ -93,12 +75,6 @@ function cents(text: string) {
 export function answer(field: Field, raw: string, draft: ChatDraft) {
   const text = raw.trim();
   const key = normalize(text);
-  if (["pular", "deixar em branco", "sem vinculo", "nenhum", "sem lembrete"].includes(key)) {
-    if (field.optional) return "";
-    throw new Error("Essa informação é obrigatória.");
-  }
-  if (field.key === "mode" && ["sim", "nao"].includes(key)) return key === "sim" ? "installments" : "single";
-  if (field.choices) return pickChoice(text, field.choices, ["client_id", "supplier_id", "order_id"].includes(field.key));
   if (field.type === "date") {
     const date = parseDue(text);
     if (field.key === "reminder" && (date < localDate() || (draft.values.due && date > draft.values.due))) throw new Error("O lembrete deve ser entre hoje e o vencimento.");
