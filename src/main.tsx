@@ -104,8 +104,9 @@ function Logo({ image, name = "MD Flux" }: { image?: string; name?: string } = {
 const showSinglePlan = (import.meta as ImportMeta & { env?: { VITE_MDFLUX_SINGLE_PLAN?: string } })
   .env?.VITE_MDFLUX_SINGLE_PLAN === "true";
 
+const offers = showSinglePlan ? [[singlePlan.key, singlePlan] as const] : Object.entries(plans);
+
 function Plans({ choose }: { choose: (p: string) => void }) {
-  const offers = showSinglePlan ? [[singlePlan.key, singlePlan] as const] : Object.entries(plans);
   return (
     <div className="plan-grid">
       {offers.map(([key, p]) => (
@@ -2761,16 +2762,28 @@ function Legal({ terms }: { terms: boolean }) {
           <p>
             O MD Flux oferece gestão de clientes, documentos, serviços e
             finanças. O cadastro inicia um teste de 72 horas, sem cartão.
-            Depois, operações exigem uma assinatura elegível. O plano Essencial
-            permite 1 usuário, Profissional 3 e Empresarial 10.
+            Depois, as operações exigem uma assinatura elegível. Os limites de cada
+            plano disponível para novas assinaturas estão indicados abaixo.
           </p>
           <h2>Assinatura e cancelamento</h2>
           <p>
             A cobrança mensal é processada pelo Mercado Pago. A liberação
             depende de confirmação no servidor. Você pode cancelar a renovação
-            na conta; o período já pago é preservado. A mudança de plano exige
-            adequar a equipe ao novo limite e não apaga registros. Valores
-            comerciais: R$ 69,90, R$ 99,90 e R$ 129,90 ao mês.
+            na conta. O período já pago é preservado. A mudança de plano exige
+            adequar a equipe ao novo limite e preserva os registros. As assinaturas
+            existentes seguem as condições da respectiva contratação.
+          </p>
+          <p>Ofertas disponíveis para novas assinaturas:</p>
+          <ul>
+            {offers.map(([key, offer]) => (
+              <li key={key}>
+                {offer.name} por {money(offer.price)} ao mês, com até {offer.users}{" "}
+                {offer.users === 1 ? "usuário" : "usuários"}.
+              </li>
+            ))}
+          </ul>
+          <p>
+            O valor e as condições da oferta selecionada aparecem no checkout antes da contratação.
           </p>
           <h2>Documentos e responsabilidades</h2>
           <p>
