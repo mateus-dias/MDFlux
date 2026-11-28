@@ -244,6 +244,18 @@ export function Intelligence({
       return;
     }
     if (draft) {
+      if (!draft.row && /^(revisar|ver previa|sem outros dados|pular opcionais)[.!]?$/.test(words)) {
+        const values = { ...draft.values };
+        for (const item of fields) {
+          if (item.optional && values[item.key] === undefined) values[item.key] = "";
+        }
+        const remaining = fields.find((item) => values[item.key] === undefined);
+        openDraft({ ...draft, values, pickingField: false, editing: undefined });
+        add("Assistente", remaining
+          ? "Ainda preciso de " + remaining.label.toLowerCase() + " para preparar a prévia."
+          : "Confira a prévia. Diga salvar para gravar ou escolha o campo que deseja corrigir.");
+        return;
+      }
       if (draft.pickingField) {
         const separator = message.indexOf(":");
         const fieldName = separator < 0 ? message : message.slice(0, separator);
@@ -402,7 +414,7 @@ export function Intelligence({
           }
           openDraft(next);
           add("Assistente", Object.keys(next.values).length
-            ? "Preenchi os dados que identifiquei. Responda à pergunta da etapa atual para completar o registro."
+            ? "Preenchi os dados que identifiquei. Diga revisar para pular os campos opcionais."
             : "Vamos criar o registro. Responda no chat à pergunta da etapa atual.");
         }
         return;
