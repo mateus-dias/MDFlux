@@ -200,8 +200,9 @@ export function Intelligence({
   function localIntent(message: string) {
     const words = normalize(message);
     const type = kinds.find((key) => recordWords[key].test(words));
-    const verb = /\b(arquiv\w*|exclu\w*|apag\w*|edit\w*|alter\w*|atualiz\w*|corrig\w*|cadastr\w*|cri[ae]\w*|lanc\w*|registr\w*|list\w*|mostr\w*|consult\w*|exib\w*|visualiz\w*|ver)\b/.exec(words)?.[1];
-    if (!type || !verb) return null;
+    const verb = /\b(arquiv\w*|exclu\w*|apag\w*|edit\w*|alter\w*|atualiz\w*|corrig\w*|cadastr(?:ar|a|e|em)|cri(?:ar|a|e|em)|lanc\w*|registr\w*|list\w*|mostr\w*|consult\w*|exib\w*|visualiz\w*|ver)\b/.exec(words)?.[1];
+    if (!type) return null;
+    if (!verb) return /^(?:quais|quantos|quantas|quem|meus|minhas|cadastros)\b/.test(words) ? { action: "view", kind: type } : null;
     const operation = /^(arquiv|exclu|apag)/.test(verb) ? "archive" : /^(edit|alter|atualiz|corrig)/.test(verb) ? "edit" : /^(cadastr|cri|lanc|registr)/.test(verb) ? "create" : "view";
     return { action: operation, kind: type };
   }
@@ -309,6 +310,18 @@ export function Intelligence({
         return;
       }
     }
+    const correction = /^(?:por favor[,\s]+)?(?:edite|editar|altere|alterar|atualize|atualizar|mude|troque|corrija|corrigir)\s+(?:o\s+)?(nome|e-?mail|telefone)(?:\s+(?:do|da)\s+(?:cliente|fornecedor)\s+|\s*:\s*)(.+?)\s+para\s+(.+?)\s*$/iu.exec(message);
+    const correctedContacts = correction ? records.filter((item) =>
+      (item.kind === "client" || item.kind === "supplier") && !item.archived && normalize(item.name.trim()) === normalize(correction[2].trim())
+    ) : [];
+    if (correction && !correctedContacts.length) {
+      add("Assistente", "Não encontrei esse contato pelo nome completo. Confira o nome no cadastro e tente novamente.");
+      return;
+    }
+    if (correctedContacts.length > 1 && !localIntent(message)) {
+      add("Assistente", "Encontrei mais de um contato com esse nome. Informe se é cliente ou fornecedor e selecione o registro.");
+      return;
+    }
     const greeting = smallTalk(message);
     if (greeting) {
       add("Assistente", greeting);
@@ -319,6 +332,7 @@ export function Intelligence({
       // The server forwards only navigation vocabulary to the model.
       let suggestion = demo ? null : await endpoint("intelligence-cloud", { org: org.id, message }).catch(() => null);
       const explicit = localIntent(message);
+      if (correction) suggestion = { action: "edit", kind: explicit?.kind ?? correctedContacts[0]?.kind };
       if (!suggestion?.action) suggestion = explicit;
       if (!suggestion?.action && action === "view" && activeRecord && /^(corrig|edit|alter|atualiz)\w*\s/.test(words)) {
         suggestion = { action: "edit", kind: activeRecord.kind };
@@ -393,10 +407,7 @@ export function Intelligence({
         }
         return;
       }
-      const correction = nextAction === "edit" && (nextKind === "client" || nextKind === "supplier")
-        ? /^(?:por favor[,\s]+)?(?:edite|editar|altere|alterar|atualize|atualizar|mude|troque|corrija|corrigir)\s+(?:o\s+)?(nome|e-?mail|telefone)(?:\s+(?:do|da)\s+(?:cliente|fornecedor)\s+|\s*:\s*)(.+?)\s+para\s+(.+?)\s*$/iu.exec(message)
-        : null;
-      const matches = correction ? relevantRecords(nextKind, correction[2])
+      const matches = correction ? correctedContacts.filter((item) => item.kind === nextKind)
         : action === "view" && activeRecord?.kind === nextKind && !explicit && nextAction === "edit" ? [activeRecord]
         : relevantRecords(nextKind, message);
       if (matches.length === 1) {
@@ -405,7 +416,7 @@ export function Intelligence({
           const next = newDraft(nextKind, matches[0]);
           const key = correction && ({ nome: "name", email: "email", telefone: "phone" } as Record<string, string>)[normalize(correction[1]).replace("-", "")];
           const target = key && chatFields(next, records, org).find((item) => item.key === key);
-          if (target && correction && !/[\r\n;]|\b(e tamb[eé]m|e (?:edite|mude|altere|apague)|para .+ para)\b/i.test(correction[3])) {
+          if (target && correction && (nextKind === "client" || nextKind === "supplier") && !/[\r\n;]|\b(e tamb[eé]m|e (?:edite|mude|altere|apague)|para .+ para)\b/i.test(correction[3])) {
             next.values[target.key] = answer(target, correction[3], next);
             await saveRecords(next.operation, buildRows(next, org, true));
             resetAction();
